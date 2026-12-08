@@ -154,6 +154,35 @@ class AgentGuardTest(unittest.TestCase):
         self.assertTrue(any("max 35" in m for m in msgs))
         self.assertTrue(any("UserAuthServiceImpl" in m for m in msgs))
 
+    def test_stray_temp_files_flags_junk_without_false_positives(self) -> None:
+        untracked = [
+            "tmp.py",
+            "scripts/temp_check.sql",
+            "debug_run.bat",
+            "scratch-note.txt",
+            "src/main/java/Demo.java.bak",
+            "foo.orig",
+            # Legitimate files that must NOT trigger
+            "templates/requirement/01-需求与设计.md",
+            "src/main/java/com/example/TemplateEngine.java",
+            "src/main/java/com/example/TemporalHelper.java",
+            "src/main/java/com/example/DebugController.java",
+        ]
+        findings = guard.check_stray_temp_files(untracked)
+        flagged = [f.file for f in findings]
+        self.assertEqual(
+            [
+                "tmp.py",
+                "scripts/temp_check.sql",
+                "debug_run.bat",
+                "scratch-note.txt",
+                "src/main/java/Demo.java.bak",
+                "foo.orig",
+            ],
+            flagged,
+        )
+        self.assertTrue(all(f.rule == "stray-temp-files" and f.severity == "ERROR" for f in findings))
+
 
 if __name__ == "__main__":
     unittest.main()

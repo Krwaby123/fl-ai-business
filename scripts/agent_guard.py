@@ -15,6 +15,7 @@ Checks enforced:
   7. doc-links            Reject broken repo-relative backticked paths inside root AGENTS.md / README.md.
   8. new-class-has-test   Require matching *Test.java for newly added business logic classes (configurable).
   9. contract-card        Require concise, code-free '30秒人话契约卡' in 01-需求与设计.md (<=35 non-empty lines).
+ 10. stray-temp-files     Reject untracked temporary/scratch/backup files left behind in the repo (tmp*/debug*/*.bak).
 
 Optional repo-local config: `.agents/agent_guard.json`
 """
@@ -62,6 +63,13 @@ DEFAULT_TEST_REQUIRED_PREFIXES = [
 
 DEFAULT_TEST_REQUIRED_SUBDIRS = ("/action/", "/support/", "/service/impl/")
 
+DEFAULT_STRAY_TEMP_PATTERNS = [
+    r"^(?:tmp|temp)(?:[._-].*|\.[^.]+)?$",
+    r"^debug[._-].*$",
+    r"^scratch[._-].*$",
+    r"\.(?:bak|orig|rej|tmp)$",
+]
+
 BANNED_COMMENT_META_RE = re.compile(r"(?:冗余|便于排查|与现有风格一致|与项目风格一致)")
 BANNED_COMMENT_TASK_NUM_RE = re.compile(r"需求[一二三四五六七八九十\d]+")
 BANNED_COMMENT_TABLE_COL_RE = re.compile(r"[（(]\s*[A-Za-z][A-Za-z0-9_]*\.[A-Za-z][A-Za-z0-9_]*\s*[）)]")
@@ -95,6 +103,8 @@ def load_config(repo_root: Path) -> dict:
         "legacy_mojibake_allowlist": [],
         "legacy_contract_card_allowlist": [],
         "contract_card_max_lines": 35,
+        "check_stray_temp_files": True,
+        "stray_temp_patterns": list(DEFAULT_STRAY_TEMP_PATTERNS),
         "doc_link_files": ["AGENTS.md", "README.md"],
         "require_test_for_new_business_classes": True,
         "test_required_subdirs": list(DEFAULT_TEST_REQUIRED_SUBDIRS),
@@ -490,6 +500,29 @@ def check_contract_card(
     return findings
 
 
+def check_stray_temp_files(
+    untracked_files: Iterable[str],
+    patterns: Iterable[str] = DEFAULT_STRAY_TEMP_PATTERNS,
+) -> list[Finding]:
+    """Catch temporary/scratch/backup files accidentally left behind in the working tree."""
+    findings: list[Finding] = []
+    pat_list = list(patterns)
+    for rel in untracked_files:
+        norm = rel.replace("\\", "/")
+        name = Path(norm).name
+        if any(re.search(pat, name, re.IGNORECASE) for pat in pat_list):
+            findings.append(
+                Finding(
+                    "stray-temp-files",
+                    "ERROR",
+                    norm,
+                    1,
+                    f"Untracked temporary/backup file '{name}' left in repo; move scratch scripts to OS temp dir and clean up.",
+                )
+            )
+    return findings
+
+
 def run_git(repo_root: Path, args: list[str]) -> str:
     proc = subprocess.run(
         ["git", "-c", "core.quotepath=false", *args],
@@ -614,6 +647,8 @@ def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = No
 
         if cfg.get("require_test_for_new_business_classes"):
             findings.extend(check_new_business_classes_have_tests(repo_root, untracked, cfg["test_required_subdirs"]))
+        if cfg.get("check_stray_temp_files", True):
+            findings.extend(check_stray_temp_files(untracked, cfg.get("stray_temp_patterns", DEFAULT_STRAY_TEMP_PATTERNS)))
 
         for rel, added_lines in added_by_file.items():
             if rel.endswith(".sql"):

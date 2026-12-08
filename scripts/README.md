@@ -3,7 +3,7 @@
 > 核心原则：**凡是能用脚本、linter、类型或单测自动检查出的规矩，就不要写成大段自然语言堆在 `AGENTS.md` 或 skills 里靠 AI 自觉。**
 > **跨仓只读看改动 / 防万行大文件爆上下文脚本**：已独立维护于全领域通用姐妹仓 `fl-ai-universal`（直接运行 `python -X utf8 <fl-ai-universal>/scripts/safe_diff.py --repo .`，无需在业务仓维护重复副本）。
 
-## `agent_guard.py` 强制拦截的 9 类规则
+## `agent_guard.py` 强制拦截的 10 类规则
 
 | 规则 ID | 级别 | 替代了哪类纯文档规矩 |
 |---|---|---|
@@ -16,6 +16,7 @@
 | `new-class-has-test` | `ERROR` | 要求新增核心业务类（如 `action/`、`support/`、`service/impl/`）同步提供对应 `*Test.java` |
 | `doc-links` | `ERROR` | 校验 `AGENTS.md`、`README.md` 中反引号引用的仓库相对路径是否真实存在，防止文档腐烂与死链 |
 | `contract-card` | `ERROR` | 校验 `01-需求与设计.md` 顶部包含「30秒人话契约卡」、非空行数不超过上限（默认 35 行）且不泄漏 Java/XML 代码类名，防人脑被技术密文挡在门外 |
+| `stray-temp-files` | `ERROR` | 拦截工作区残留的未跟踪临时/调试/备份杂文件（`tmp*`/`temp*`/`debug*`/`scratch*`/`*.bak`/`*.orig`），防编码模型乱丢临时文件（不误伤 `templates/`、`Template*.java`、`DebugController.java`） |
 
 ## 使用方式
 
