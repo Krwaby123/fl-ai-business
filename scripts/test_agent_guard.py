@@ -110,6 +110,50 @@ class AgentGuardTest(unittest.TestCase):
             self.assertEqual(1, len(findings))
             self.assertIn("CLAUDE.md", findings[0].message)
 
+    def test_contract_card_valid_allows_tables_and_enums(self) -> None:
+        doc = """# 示例需求 —— 需求与设计
+
+## 零、30秒人话契约卡与硬边界
+
+### 0.1 30秒人话契约卡（开工前必拍板）
+
+- **核心表与状态枚举**：
+  - `CSBN_TAG_MONITOR_POOL`：`STATUS` = `5` 正常 / `0` 异常 / `6` 已拦停
+- **对象一生流转**：`正常 -> 扫描异常 -> 终检拦停 -> 手动补派`
+- **绝不许破的 3 条业务底线**：
+  1. 静态标签 `100` 永久豁免。
+
+### 0.2 已拍板硬边界
+- 取消延期功能。
+"""
+        self.assertEqual([], guard.check_contract_card("需求记录/demo/01-需求与设计.md", doc, strict=True))
+
+    def test_contract_card_rejects_missing_bloat_and_code_leaks(self) -> None:
+        missing = "# 需求\n\n## 一、整体流程\n无契约卡。\n"
+        f_missing = guard.check_contract_card("需求记录/a/01-需求与设计.md", missing, strict=True)
+        self.assertEqual(1, len(f_missing))
+        self.assertEqual("ERROR", f_missing[0].severity)
+
+        f_legacy = guard.check_contract_card(
+            "需求记录/a/01-需求与设计.md",
+            missing,
+            strict=False,
+            legacy_allowlist={"需求记录/a/01-需求与设计.md"},
+        )
+        self.assertEqual("WARN", f_legacy[0].severity)
+
+        bloated_lines = "\n".join(f"- 条目 {i}" for i in range(1, 38))
+        bloated_and_leaky = (
+            "# 需求\n\n### 0.1 30秒人话契约卡\n"
+            "- 用 `UserAuthServiceImpl` 和 `DemoMapper.xml` 处理\n"
+            f"{bloated_lines}\n"
+            "### 0.2 其他\n"
+        )
+        f_bad = guard.check_contract_card("需求记录/b/01-需求与设计.md", bloated_and_leaky, strict=True, max_lines=35)
+        msgs = [f.message for f in f_bad]
+        self.assertTrue(any("max 35" in m for m in msgs))
+        self.assertTrue(any("UserAuthServiceImpl" in m for m in msgs))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -14,6 +14,7 @@ Checks enforced:
   6. numeric-precision    Reject `new BigDecimal(double literal)` precision pitfalls.
   7. doc-links            Reject broken repo-relative backticked paths inside root AGENTS.md / README.md.
   8. new-class-has-test   Require matching *Test.java for newly added business logic classes (configurable).
+  9. contract-card        Require concise, code-free '30秒人话契约卡' in 01-需求与设计.md (<=35 non-empty lines).
 
 Optional repo-local config: `.agents/agent_guard.json`
 """
@@ -79,6 +80,12 @@ ASSERT_TIMING_RE = re.compile(r"\bassert(?:True|False)\s*\([^;\n]*(?:elapsed|dur
 REFLECTION_INJECT_RE = re.compile(r"\bReflectionTestUtils\.setField\s*\(")
 NEW_BIGDECIMAL_DOUBLE_RE = re.compile(r"\bnew\s+BigDecimal\s*\(\s*-?\d+\.\d+\s*\)")
 
+CONTRACT_CARD_HEADING_RE = re.compile(r"^(#{2,3})\s+.*契约卡")
+CONTRACT_CARD_CODE_LEAK_RE = re.compile(
+    r"\b(?:TransactionTemplate|ReflectionTestUtils|[A-Za-z][A-Za-z0-9_]*(?:Controller|ServiceImpl|Mapper|Action))\b"
+    r"|\b[A-Za-z][A-Za-z0-9_]*\.(?:java|xml)\b"
+)
+
 
 def load_config(repo_root: Path) -> dict:
     cfg = {
@@ -86,6 +93,8 @@ def load_config(repo_root: Path) -> dict:
         "legacy_sql_drop_allowlist": [],
         "legacy_sql_bare_create_allowlist": [],
         "legacy_mojibake_allowlist": [],
+        "legacy_contract_card_allowlist": [],
+        "contract_card_max_lines": 35,
         "doc_link_files": ["AGENTS.md", "README.md"],
         "require_test_for_new_business_classes": True,
         "test_required_subdirs": list(DEFAULT_TEST_REQUIRED_SUBDIRS),
@@ -404,6 +413,83 @@ def check_doc_links(repo_root: Path, doc_paths: Iterable[Path]) -> list[Finding]
     return findings
 
 
+def check_contract_card(
+    rel_path: str,
+    text: str,
+    strict: bool = True,
+    max_lines: int = 35,
+    legacy_allowlist: set[str] | None = None,
+) -> list[Finding]:
+    """Ensure 01-需求与设计.md includes a compact, code-free human contract card."""
+    if not rel_path.endswith("01-需求与设计.md"):
+        return []
+    allow = legacy_allowlist or set()
+    lines = text.splitlines()
+    start_idx: int | None = None
+    heading_level = 0
+    for idx, line in enumerate(lines):
+        m = CONTRACT_CARD_HEADING_RE.match(line.strip())
+        if m:
+            start_idx = idx
+            heading_level = len(m.group(1))
+            break
+
+    if start_idx is None:
+        sev = "ERROR" if (strict or rel_path not in allow) else "WARN"
+        return [
+            Finding(
+                "contract-card",
+                sev,
+                rel_path,
+                1,
+                "Missing '30秒人话契约卡' section in 01-需求与设计.md (add concise table/enum/flow/boundaries card before coding).",
+            )
+        ]
+
+    section_lines: list[tuple[int, str]] = []
+    for idx in range(start_idx + 1, len(lines)):
+        stripped = lines[idx].strip()
+        if stripped == "---":
+            break
+        m_next = re.match(r"^(#{1,6})\s+", stripped)
+        if m_next and len(m_next.group(1)) <= heading_level:
+            break
+        if stripped:
+            section_lines.append((idx + 1, lines[idx]))
+
+    findings: list[Finding] = []
+    if not section_lines:
+        findings.append(
+            Finding("contract-card", "ERROR", rel_path, start_idx + 1, "Contract card section is empty.")
+        )
+        return findings
+
+    if len(section_lines) > max_lines:
+        findings.append(
+            Finding(
+                "contract-card",
+                "ERROR",
+                rel_path,
+                start_idx + 1,
+                f"Contract card has {len(section_lines)} non-empty lines (max {max_lines}); keep it to 1 screen for fast human sign-off.",
+            )
+        )
+
+    for ln_no, ln_text in section_lines:
+        m_leak = CONTRACT_CARD_CODE_LEAK_RE.search(ln_text)
+        if m_leak:
+            findings.append(
+                Finding(
+                    "contract-card",
+                    "ERROR",
+                    rel_path,
+                    ln_no,
+                    f"Contract card should stay code-free for humans; remove implementation symbol '{m_leak.group(0)}'.",
+                )
+            )
+    return findings
+
+
 def run_git(repo_root: Path, args: list[str]) -> str:
     proc = subprocess.run(
         ["git", "-c", "core.quotepath=false", *args],
@@ -443,6 +529,8 @@ def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = No
     drop_allow = set(cfg["legacy_sql_drop_allowlist"])
     bare_allow = set(cfg["legacy_sql_bare_create_allowlist"])
     moji_allow = set(cfg["legacy_mojibake_allowlist"])
+    card_allow = set(cfg["legacy_contract_card_allowlist"])
+    card_max_lines = int(cfg.get("contract_card_max_lines", 35))
     prot_patterns = cfg["protected_patterns"]
     findings: list[Finding] = []
 
@@ -464,6 +552,8 @@ def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = No
             text = raw.decode("utf-8", errors="replace")
             if rel.endswith(".sql"):
                 findings.extend(check_sql_content(rel, text, strict=True))
+            if rel.endswith("01-需求与设计.md"):
+                findings.extend(check_contract_card(rel, text, strict=True, max_lines=card_max_lines))
             if rel.endswith((".java", ".sql", ".py", ".ts", ".js")):
                 numbered = list(enumerate(text.splitlines(), start=1))
                 findings.extend(check_comment_lines(rel, numbered))
@@ -495,6 +585,20 @@ def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = No
         doc_paths = [repo_root / d for d in cfg["doc_link_files"]]
         findings.extend(check_doc_links(repo_root, doc_paths))
 
+        for design_doc in sorted(repo_root.rglob("01-需求与设计.md")):
+            if any(part in skip_dirs for part in design_doc.parts):
+                continue
+            rel = norm_rel(design_doc, repo_root)
+            findings.extend(
+                check_contract_card(
+                    rel,
+                    design_doc.read_text(encoding="utf-8", errors="replace"),
+                    strict=False,
+                    max_lines=card_max_lines,
+                    legacy_allowlist=card_allow,
+                )
+            )
+
     if mode in ("all", "diff"):
         diff_text = run_git(repo_root, ["diff", "-U0", "HEAD"])
         added_by_file = parse_unified_diff_added_lines(diff_text)
@@ -505,7 +609,7 @@ def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = No
         ]
         for urel in untracked:
             ufp = repo_root / urel
-            if ufp.is_file() and urel.endswith((".java", ".sql")):
+            if ufp.is_file() and (urel.endswith((".java", ".sql")) or urel.endswith("01-需求与设计.md")):
                 added_by_file[urel] = list(enumerate(ufp.read_text(encoding="utf-8", errors="replace").splitlines(), start=1))
 
         if cfg.get("require_test_for_new_business_classes"):
@@ -516,6 +620,17 @@ def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = No
                 fp = repo_root / rel
                 if fp.is_file():
                     findings.extend(check_sql_content(rel, fp.read_text(encoding="utf-8", errors="replace"), strict=True))
+            if rel.endswith("01-需求与设计.md"):
+                fp = repo_root / rel
+                if fp.is_file():
+                    findings.extend(
+                        check_contract_card(
+                            rel,
+                            fp.read_text(encoding="utf-8", errors="replace"),
+                            strict=True,
+                            max_lines=card_max_lines,
+                        )
+                    )
             if rel.endswith((".java", ".sql")):
                 findings.extend(check_comment_lines(rel, added_lines))
                 findings.extend(check_test_hygiene(rel, added_lines))
@@ -526,7 +641,14 @@ def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = No
                             Finding("encoding-mojibake", "ERROR", rel, ln_no, "Added line contains U+FFFD replacement char.")
                         )
 
-    return findings
+    seen: set[tuple[str, str, str, int, str]] = set()
+    deduped: list[Finding] = []
+    for f in findings:
+        key = (f.rule, f.severity, f.file, f.line, f.message)
+        if key not in seen:
+            seen.add(key)
+            deduped.append(f)
+    return deduped
 
 
 def main(argv: list[str] | None = None) -> int:
