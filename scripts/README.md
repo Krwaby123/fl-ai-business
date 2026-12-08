@@ -1,6 +1,7 @@
-# 可执行代码守卫脚本（Rules-as-Code）
+# 企业业务代码静态守卫脚本（Rules-as-Code）
 
 > 核心原则：**凡是能用脚本、linter、类型或单测自动检查出的规矩，就不要写成大段自然语言堆在 `AGENTS.md` 或 skills 里靠 AI 自觉。**
+> **跨仓只读看改动 / 防万行大文件爆上下文脚本**：已独立维护于全领域通用姐妹仓 `fl-ai-universal`（直接运行 `python -X utf8 <fl-ai-universal>/scripts/safe_diff.py --repo .`，无需在业务仓维护重复副本）。
 
 ## `agent_guard.py` 强制拦截的 8 类规则
 
