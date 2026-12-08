@@ -1,0 +1,46 @@
+# 可执行代码守卫脚本（Rules-as-Code）
+
+> 核心原则：**凡是能用脚本、linter、类型或单测自动检查出的规矩，就不要写成大段自然语言堆在 `AGENTS.md` 或 skills 里靠 AI 自觉。**
+
+## `agent_guard.py` 强制拦截的 8 类规则
+
+| 规则 ID | 级别 | 替代了哪类纯文档规矩 |
+|---|---|---|
+| `sql-ddl` | `ERROR` | 正式建表/升级 SQL 严禁 `DROP TABLE` / `TRUNCATE`，新表必须使用 `CREATE TABLE IF NOT EXISTS` 并显式声明 `PRIMARY KEY`（自动剥离注释与字符串字面量，防止误报） |
+| `comment-hygiene` | `ERROR` | 拦截新增注释中的「冗余」「便于排查」「与现有风格一致」、内部需求编号（`需求一`/`需求2`）及 `（TABLE.COL）` 冗余括注 |
+| `protected-files` | `ERROR` | 拦截 Git 暂存区中的本机启动/构建/配置文件（`Application.java`、`pom.xml`、`bootstrap.*`、`application*`、`logback*`） |
+| `encoding-mojibake` | `ERROR` | 拦截非 UTF-8 编码或新增代码中的 `\uFFFD` 乱码替换符 |
+| `test-hygiene` | `ERROR`/`WARN` | 拦截单元测试中依赖 `System.nanoTime()`/`currentTimeMillis()` 的脆弱墙钟耗时断言；提示避免 `ReflectionTestUtils.setField` |
+| `numeric-precision` | `ERROR` | 拦截 `new BigDecimal(double 字面量)` 精度陷阱 |
+| `new-class-has-test` | `ERROR` | 要求新增核心业务类（如 `action/`、`support/`、`service/impl/`）同步提供对应 `*Test.java` |
+| `doc-links` | `ERROR` | 校验 `AGENTS.md`、`README.md` 中反引号引用的仓库相对路径是否真实存在，防止文档腐烂与死链 |
+
+## 使用方式
+
+```bash
+# 1. 仅校验当前改动与新增文件（日常编码 / 提交前推荐）
+python -X utf8 scripts/agent_guard.py --mode diff
+
+# 2. 全仓基线扫描 + 文档死链校验（支持 CI / JSON 输出）
+python -X utf8 scripts/agent_guard.py --mode all --json
+
+# 3. 对指定文件严格校验
+python -X utf8 scripts/agent_guard.py --files db/new_table.sql src/main/java/Demo.java
+
+# 4. 运行守卫脚本自身的单元测试
+python -X utf8 -m unittest scripts/test_agent_guard.py -v
+```
+
+## 存量项目渐进接入（基线棘轮）
+
+老项目若已有历史遗留 SQL 或乱码文件，可在业务仓库 `.agents/agent_guard.json` 中登记存量白名单（历史项降为 `WARN`，**任何新增/修改仍按 `ERROR` 严格拦截**）：
+
+```json
+{
+  "legacy_sql_drop_allowlist": ["src/main/resources/db/legacy_init.sql"],
+  "legacy_sql_bare_create_allowlist": [],
+  "legacy_mojibake_allowlist": [],
+  "protected_patterns": ["(^|/)Application\\.java$", "(^|/)pom\\.xml$"],
+  "require_test_for_new_business_classes": true
+}
+```
