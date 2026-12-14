@@ -19,7 +19,7 @@
 | **省上下文看改动 / 跨模型复审** | `python -X utf8 "<fl-ai-universal>/scripts/safe_diff.py" --repo .` | 不碰暂存区、UTF-8 硬封顶 12 KB、非 Git 自动降级；可选 `guard_diff_hook.py` 与只读边界见 `fl-ai-universal/scripts/README.md` |
 | **改完代码或文档做静态自检** | `python -B -X utf8 scripts/agent_guard.py --mode diff` | SQL 禁 `DROP TABLE`、注释卫生、受保护文件、UTF-8、单测卫生、杂文件与 30 秒契约卡全由脚本拦截 |
 | **接入企业业务仓行为宪法** | 复制根目录 [AGENTS.md](AGENTS.md) 到目标业务仓 | 极简根模板，含数据库只读、双路口人脑沉淀与热冷文档区；仅项目级生效，非业务项目请用 `fl-ai-universal` |
-| **复杂需求开启多模型联调** | 按需点读 [multi-agent/多模型协同评审与编码提示词规范.md](multi-agent/多模型协同评审与编码提示词规范.md) | 含查库红线、文档独占与三态放行；单工具子代理或轻量复审可直接取用第三章评审原则 |
+| **复杂需求开启多模型联调** | 通用主规范见 `fl-ai-universal/multi-agent.md`，业务补充见 [common/需求开发通用流程.md](common/需求开发通用流程.md) 第五章 | 主流程归通用仓单点维护、彻底解耦；业务仓仅叠加查库/文档独占/兄弟单测等增量 |
 | **建需求库 / 交测自检 / 备发版** | 按需点读 [common/需求开发通用流程.md](common/需求开发通用流程.md)、[common/代码自检与上线前核查清单.md](common/代码自检与上线前核查清单.md)、[release/上线前发布批次规范.md](release/上线前发布批次规范.md) | 热区仅读台账与当前 `01`，其余全放冷区按需查阅 |
 
 ---
@@ -36,7 +36,7 @@
 | **2. 纯文档规矩拦不住违规** | **Rules-as-Code**：[scripts/agent_guard.py](scripts/agent_guard.py) 硬拦截 SQL/注释/受保护文件/编码/单测/死链/契约卡/杂文件等 10 类规则 |
 | **3. 改完代码漏同步文档** | **自动化 `Stop` 钩子**：[hooks/doc_sync_guard.py](hooks/doc_sync_guard.py)（Antigravity 协议）在修改源码未同步文档时收尾自动提醒 |
 | **4. 顺风局盲区与隐蔽 Bug** | **对抗式自检门禁**：交测与发版前强制逐条过筛 [common/代码自检与上线前核查清单.md](common/代码自检与上线前核查清单.md) |
-| **5. 单模型盲点与多模型扯皮** | **三角色协同 `v2.4` + `safe_diff.py`**：三态放行、中立两问防无底洞、复审豁免锁与负责人直通低耗同步 |
+| **5. 单模型盲点与多模型扯皮** | **通用 `multi-agent.md` + 业务补充 + `safe_diff.py`**：通用仓单点管三态放行/防无底洞/双模型直落，本仓仅叠加查库与文档独占增量 |
 | **6. 上线前文档杂乱难核对** | **扁平发布批次**：按 [release/上线前发布批次规范.md](release/上线前发布批次规范.md) 先过《上线前确认单》再生成固定结构发布包 |
 | **7. AI 全包导致人对业务黑盒** | **双路口非阻断人脑沉淀**：交互拍板前纯文本交「30秒人话契约卡」（首项自己话复述目标/前提/不做边界 + 表/枚举/流转/3 条底线）；编码与挂机绝不自动弹窗，仅主动喊“考我两题”时出 15 秒选择题 |
 
@@ -60,8 +60,7 @@ fl-ai-business/
 │   └── test_doc_sync_guard.py                 # doc_sync_guard.py 单元测试
 ├── common/                                    # 公共底座规范与模板（复制到 <docs-root>/common/）
 ├── templates/requirement/                     # 单需求四件套模板（01～04 + materials/原始需求与原话.md）
-├── release/上线前发布批次规范.md              # 生产发布批次基石规范
-└── multi-agent/多模型协同评审与编码提示词规范.md  # 企业业务版多模型联调与评审规范
+└── release/上线前发布批次规范.md              # 生产发布批次基石规范
 ```
 
 ```text
@@ -69,7 +68,7 @@ fl-ai-business/
      ▼
 [1. 接需求]  复制 templates/requirement/ 新建 <日期>-<简称>/，原话锁进 materials/原始需求与原话.md
      ▼
-[2. 设与审]  写 01 顶部 30 秒契约卡；复杂需求按 multi-agent 跑 S1→S2 主控 ↔ 红队只读评审
+[2. 设与审]  写 01 顶部 30 秒契约卡；复杂需求按 fl-ai-universal/multi-agent.md + 业务补充跑主控 ↔ 红队评审
      ▼
 [3. 编与测]  S3 落地 → agent_guard.py --mode diff + 离线单测 → S4a/S4b 复审 → 对抗自检（Stop 钩子兜底文档同步）
      ▼
@@ -82,7 +81,7 @@ fl-ai-business/
 
 ### 第 1 步 · 建独立文档库（避免过程文档污染代码 Git）
 - 复制 `common/` 到 `<docs-root>/common/`，将 `*.template.md` 去掉 `.template` 后按项目填充；
-- 复制 `release/上线前发布批次规范.md` 到 `<docs-root>/发布批次/`，复制 `multi-agent/多模型协同评审与编码提示词规范.md` 到 `<docs-root>/工具类文档/`；
+- 复制 `release/上线前发布批次规范.md` 到 `<docs-root>/发布批次/`（多模型主规范直接复用 `fl-ai-universal/multi-agent.md`，无需在文档库维护副本）；
 - 新建 `<docs-root>/需求记录/` 与 `<docs-root>/过旧文档梳理（永久不读）/`，每次接新需求复制 `templates/requirement/`。
 
 ### 第 2 步 · 业务代码仓放入宪法、守卫与钩子
@@ -112,5 +111,5 @@ python -B -X utf8 -m unittest discover -s scripts -p "test_*.py" -v
 
 ## 版本演进与许可
 
-- **当前版本 `v2.8`**：对齐通用仓 Gate 1 自己话复述契约卡与双仓接入指南，修复 `01` 模板父标题劫持、业务仓部署态死链与 `Stop` 钩子未跟踪目录漏检，加固全量 Git 只读调用并新增 `hooks/test_doc_sync_guard.py`。完整 `v1.0`–`v2.8` 演进记录与 `v3.0` 方向见 [CHANGELOG.md](CHANGELOG.md)。
+- **当前版本 `v2.9`**：彻底解耦多模型规范——移除业务仓重复副本，多模型主流程统一归 `fl-ai-universal/multi-agent.md` 单点维护，本仓仅在 `common/需求开发通用流程.md` 保留 4 条企业业务增量。完整 `v1.0`–`v2.9` 演进记录与 `v3.0` 方向见 [CHANGELOG.md](CHANGELOG.md)。
 - **License**：[MIT](LICENSE) © Krwaby123
