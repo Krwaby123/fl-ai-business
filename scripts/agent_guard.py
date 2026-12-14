@@ -525,7 +525,17 @@ def check_stray_temp_files(
 
 def run_git(repo_root: Path, args: list[str]) -> str:
     proc = subprocess.run(
-        ["git", "-c", "core.quotepath=false", *args],
+        [
+            "git",
+            "--no-optional-locks",
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "diff.autoRefreshIndex=false",
+            "-c",
+            "core.fsmonitor=false",
+            *args,
+        ],
         cwd=str(repo_root),
         capture_output=True,
         text=True,
@@ -567,7 +577,11 @@ def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = No
     prot_patterns = cfg["protected_patterns"]
     findings: list[Finding] = []
 
-    staged = [ln.strip() for ln in run_git(repo_root, ["diff", "--cached", "--name-only"]).splitlines() if ln.strip()]
+    staged = [
+        ln.strip()
+        for ln in run_git(repo_root, ["diff", "--no-ext-diff", "--no-textconv", "--cached", "--name-only"]).splitlines()
+        if ln.strip()
+    ]
     for rel in staged:
         if is_protected_local_file(rel, prot_patterns):
             findings.append(
@@ -633,7 +647,7 @@ def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = No
             )
 
     if mode in ("all", "diff"):
-        diff_text = run_git(repo_root, ["diff", "-U0", "HEAD"])
+        diff_text = run_git(repo_root, ["diff", "--no-ext-diff", "--no-textconv", "-U0", "HEAD"])
         added_by_file = parse_unified_diff_added_lines(diff_text)
         untracked = [
             ln.strip()

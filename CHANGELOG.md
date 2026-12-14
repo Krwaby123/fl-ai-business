@@ -1,6 +1,30 @@
 # 变更记录（CHANGELOG）
 
-本文件按时间倒序记录 `common-ai-workflow` 的架构演进、设计取舍与实证依据。
+本文件按时间倒序记录 `fl-ai-business` 的架构演进、设计取舍与实证依据。
+
+---
+
+## [v2.8] - 2026-12-14
+
+### 核心同步与缺陷修复：对齐通用仓 Gate 1 / 双仓接入体验 + 4 项实战缺陷修复与只读 Git 加固
+
+#### 动机
+随着通用姐妹仓 `fl-ai-universal` 升级 `--global`/`--remove-global`、`AI_SETUP.md`、Gate 1 自己话复述与跨客户端裸 `git diff` 拦截 Hook（`guard_diff_hook.py`），业务仓需消除双仓配合时的重复接入缺口与文档漂移，同时修复红队实测发现的 4 个真实落地缺陷。
+
+#### 变更清单
+- **Gate 1 契约卡升级与模板缺陷修复（`templates/requirement/01-需求与设计.md`、`AGENTS.md`、`common/需求开发通用流程.md`）**：
+  - 将 `01-需求与设计.md` 父标题由 `## 零、30秒人话契约卡与硬边界` 改为 `## 零、需求概览与硬边界`，修复 `agent_guard.py` 匹配父标题导致 `0.2` 混入契约卡行数与类名扫描的缺陷（无需改动现有守卫算法，兼容存量文档）；
+  - `0.1 30秒人话契约卡` 首项新增「目标、问题与不做边界（用自己的话复述，≤5 行）」，保留表/枚举/流转/3 条底线为企业需求标准项（零散小补丁不建需求目录可跳过）；
+  - 清除 `AGENTS.md:4` 对 `hooks/doc_sync_guard.py` 的反引号路径引用，消除部署到目标业务仓后 `check_doc_links` 误报死链；精简 `AGENTS.md` 措辞避免净膨胀；流程与脚本文档补齐外置 `<docs-root>` `01` 文件的 `--files` 按需校验命令与存在性提醒。
+- **Hook 加固与协议边界明确（`hooks/hooks.json`、`hooks/doc_sync_guard.py`、`hooks/README.md`、新增 `hooks/test_doc_sync_guard.py`）**：
+  - `hooks/hooks.json` 保留 Antigravity 相对启动路径并加 `-B`；`hooks/README.md` 明确仅适配 Antigravity `Stop` 协议、启动目录规则、与通用仓 `"guard-raw-diff"` 同级键共存、fail-open 语义与手动卸载步骤；
+  - `hooks/doc_sync_guard.py` 补齐 `--untracked-files=all` 与只读 Git 参数，修复新建未跟踪业务目录折叠漏检；新增独立单元测试 `hooks/test_doc_sync_guard.py`（含真实临时 Git 仓端到端验证）。
+- **静态守卫只读 Git 加固与独立单测（`scripts/agent_guard.py`、`scripts/test_agent_guard.py`、`scripts/README.md`）**：
+  - `run_git` 统一加 `--no-optional-locks -c core.quotepath=false -c diff.autoRefreshIndex=false -c core.fsmonitor=false`，`diff` 调用补 `--no-ext-diff --no-textconv`；文档与测试命令统一使用 `python -B -X utf8`；
+  - `scripts/test_agent_guard.py` 新增契约卡边界、Git 只读参数与部署态 `doc-links` 三组独立单测（零依赖工具仓独有目录）。
+- **`README.md` 轻量瘦身（`A1`）与多模型规范轻补丁（`B1`）**：
+  - `README.md` 压简重复章节与旧路线图、删除易漂移精确字节数、统一 Hook 部署路径，新增「与 `fl-ai-universal` 配合及老项目安全升级」指南（明确 `--skip-agents --with-human-sync` 单装技能与 `--remove-global` 不清手工 Hook）；
+  - `multi-agent/多模型协同评审与编码提示词规范.md` 头部补注单工具子代理可直接复用第三章评审原则，模板 2 补充禁止裸跑全量 `git diff`，并新增双模型模式收到 `✅ 同意放行` 且无写库/高危变更时同轮直接落地进入 `S4a`（免吐中间 `S3` 施工单）的省 Token 直通规则；修正本文件开篇历史旧仓名。
 
 ---
 

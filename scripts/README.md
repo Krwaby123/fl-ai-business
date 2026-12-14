@@ -1,7 +1,7 @@
 # 企业业务代码静态守卫脚本（Rules-as-Code）
 
 > 核心原则：**凡是能用脚本、linter、类型或单测自动检查出的规矩，就不要写成大段自然语言堆在 `AGENTS.md` 或 skills 里靠 AI 自觉。**
-> **跨仓只读看改动 / 防万行大文件爆上下文脚本**：已独立维护于全领域通用姐妹仓 `fl-ai-universal`（直接运行 `python -X utf8 "<fl-ai-universal>/scripts/safe_diff.py" --repo .`，严格只读不碰暂存区、UTF-8 字节硬封顶 12 KB、非 Git 自动降级，无需在业务仓维护重复副本）。
+> **跨仓只读看改动 / 防万行大文件爆上下文与裸 `git diff` 拦截**：已独立维护于全领域通用姐妹仓 `fl-ai-universal`（直接运行 `python -X utf8 "<fl-ai-universal>/scripts/safe_diff.py" --repo .`，严格只读不碰暂存区、UTF-8 字节硬封顶 12 KB、非 Git 自动降级，无需在业务仓维护重复副本）。如需查看 `safe_diff.py` 已知只读边界（含仅看暂存区用 `git diff --cached --stat`）或挂载可选跨客户端 `guard_diff_hook.py` 硬拦截 Hook，详见 `fl-ai-universal/scripts/README.md`。
 
 ## `agent_guard.py` 强制拦截的 10 类规则
 
@@ -22,16 +22,18 @@
 
 ```bash
 # 1. 仅校验当前改动与新增文件（日常编码 / 提交前推荐）
-python -X utf8 scripts/agent_guard.py --mode diff
+python -B -X utf8 scripts/agent_guard.py --mode diff
 
 # 2. 全仓基线扫描 + 文档死链校验（支持 CI / JSON 输出）
-python -X utf8 scripts/agent_guard.py --mode all --json
+python -B -X utf8 scripts/agent_guard.py --mode all --json
 
-# 3. 对指定文件严格校验
-python -X utf8 scripts/agent_guard.py --files db/new_table.sql src/main/java/Demo.java
+# 3. 对指定文件严格校验（亦可用于校验独立文档库 <docs-root> 下的 01-需求与设计.md；
+#    注意：运行前先确认目标文件路径真实存在，现有实现会静默跳过不存在路径）
+python -B -X utf8 scripts/agent_guard.py --files db/new_table.sql src/main/java/Demo.java
+python -B -X utf8 scripts/agent_guard.py --files "<docs-root>/需求记录/<目录>/01-需求与设计.md"
 
 # 4. 运行守卫脚本自身的单元测试
-python -X utf8 -m unittest scripts/test_agent_guard.py -v
+python -B -X utf8 -m unittest discover -s scripts -p "test_*.py" -v
 ```
 
 ## 存量项目渐进接入（基线棘轮）

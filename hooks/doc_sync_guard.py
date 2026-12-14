@@ -156,7 +156,19 @@ def get_dirty_business_files(
 ) -> list[tuple[str, float]]:
     try:
         proc = subprocess.run(
-            ["git", "-c", "core.quotepath=false", "status", "--porcelain"],
+            [
+                "git",
+                "--no-optional-locks",
+                "-c",
+                "core.quotepath=false",
+                "-c",
+                "diff.autoRefreshIndex=false",
+                "-c",
+                "core.fsmonitor=false",
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+            ],
             cwd=str(repo_root),
             capture_output=True,
             text=True,

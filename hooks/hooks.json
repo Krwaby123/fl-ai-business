@@ -3,7 +3,7 @@
     "Stop": [
       {
         "type": "command",
-        "command": "python -X utf8 hooks/doc_sync_guard.py",
+        "command": "python -B -X utf8 hooks/doc_sync_guard.py",
         "timeout": 10
       }
     ]

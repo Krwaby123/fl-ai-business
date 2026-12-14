@@ -2,10 +2,12 @@
 """Unit tests for scripts/agent_guard.py."""
 from __future__ import annotations
 
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_guard as guard
@@ -113,10 +115,12 @@ class AgentGuardTest(unittest.TestCase):
     def test_contract_card_valid_allows_tables_and_enums(self) -> None:
         doc = """# 示例需求 —— 需求与设计
 
-## 零、30秒人话契约卡与硬边界
+## 零、需求概览与硬边界
 
 ### 0.1 30秒人话契约卡（开工前必拍板）
 
+- **目标、问题与不做边界（用自己的话复述，≤5 行）**：
+  - 解决监控池漏报与误拦停问题，假设上游每日准时回填，本期不改历史归档逻辑。
 - **核心表与状态枚举**：
   - `CSBN_TAG_MONITOR_POOL`：`STATUS` = `5` 正常 / `0` 异常 / `6` 已拦停
 - **对象一生流转**：`正常 -> 扫描异常 -> 终检拦停 -> 手动补派`
@@ -124,9 +128,24 @@ class AgentGuardTest(unittest.TestCase):
   1. 静态标签 `100` 永久豁免。
 
 ### 0.2 已拍板硬边界
-- 取消延期功能。
+- 取消延期功能；不改 `DemoMapper.xml` 与 `OrderServiceImpl` 存量查询。
 """
         self.assertEqual([], guard.check_contract_card("需求记录/demo/01-需求与设计.md", doc, strict=True))
+
+    def test_contract_card_empty_01_rejected_even_when_02_non_empty(self) -> None:
+        doc = """# 示例需求 —— 需求与设计
+
+## 零、需求概览与硬边界
+
+### 0.1 30秒人话契约卡
+
+### 0.2 已拍板硬边界
+- 取消延期功能。
+"""
+        findings = guard.check_contract_card("需求记录/demo/01-需求与设计.md", doc, strict=True)
+        self.assertEqual(1, len(findings))
+        self.assertEqual("ERROR", findings[0].severity)
+        self.assertIn("empty", findings[0].message.lower())
 
     def test_contract_card_rejects_missing_bloat_and_code_leaks(self) -> None:
         missing = "# 需求\n\n## 一、整体流程\n无契约卡。\n"
@@ -182,6 +201,43 @@ class AgentGuardTest(unittest.TestCase):
             flagged,
         )
         self.assertTrue(all(f.rule == "stray-temp-files" and f.severity == "ERROR" for f in findings))
+
+    def test_git_readonly_and_no_ext_diff_flags(self) -> None:
+        fake_proc = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+        with mock.patch("agent_guard.subprocess.run", return_value=fake_proc) as mock_run:
+            guard.run_checks(Path("."), mode="diff")
+
+        cmds = [call.args[0] for call in mock_run.call_args_list]
+        self.assertGreaterEqual(len(cmds), 3)
+        diff_cmds = [cmd for cmd in cmds if "diff" in cmd]
+        self.assertEqual(2, len(diff_cmds))
+        for cmd in cmds:
+            self.assertEqual("git", cmd[0])
+            self.assertIn("--no-optional-locks", cmd)
+            pairs = list(zip(cmd, cmd[1:]))
+            self.assertIn(("-c", "core.quotepath=false"), pairs)
+            self.assertIn(("-c", "diff.autoRefreshIndex=false"), pairs)
+            self.assertIn(("-c", "core.fsmonitor=false"), pairs)
+        for cmd in diff_cmds:
+            self.assertIn("--no-ext-diff", cmd)
+            self.assertIn("--no-textconv", cmd)
+
+    def test_doc_links_deployed_business_repo_without_root_hooks_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "scripts").mkdir()
+            (root / "scripts" / "agent_guard.py").write_text("# guard\n", encoding="utf-8")
+            (root / ".agents" / "hooks").mkdir(parents=True)
+            (root / ".agents" / "hooks" / "doc_sync_guard.py").write_text("# hook\n", encoding="utf-8")
+
+            agents = root / "AGENTS.md"
+            agents.write_text("规则已下沉到 `scripts/agent_guard.py` 与可选文档同步钩子。\n", encoding="utf-8")
+            self.assertEqual([], guard.check_doc_links(root, [agents]))
+
+            agents.write_text("规则已下沉到 `scripts/agent_guard.py` 与 `hooks/doc_sync_guard.py`。\n", encoding="utf-8")
+            findings = guard.check_doc_links(root, [agents])
+            self.assertEqual(1, len(findings))
+            self.assertIn("hooks/doc_sync_guard.py", findings[0].message)
 
 
 if __name__ == "__main__":
