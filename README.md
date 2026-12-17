@@ -5,7 +5,7 @@
 目标不是让 AI 写得更快，而是在强约束生产研发中做到：**不失忆、不跑偏、不造假、不漏同步文档、不爆上下文、不把生产炸了。**
 
 > **双仓怎么选**
-> - **通用底座 / 非业务项目**：使用姐妹仓 **`fl-ai-universal`** —— 含 6 条通用 `AGENTS.md`、去业务化多模型规范、支持 `--global` / `--remove-global` 的自动接入脚本 `setup_project.py`（配冷区 `AI_SETUP.md`）、12 KB 只读预算守卫 `safe_diff.py`、可选跨客户端裸 `git diff` 硬拦截 Hook `guard_diff_hook.py` 与可选非阻断复习技能。
+> - **通用底座 / 非业务项目**：使用姐妹仓 **`fl-ai-universal`** —— 含 6 条通用模板 `fl-ai-universal/templates/AGENTS.md`、去业务化多模型规范 `multi-agent.md`、支持 `--global` / `--remove-global` 的自动接入脚本 `setup_project.py`（配冷区 `AI_SETUP.md`）、12 KB 只读预算守卫 `safe_diff.py`、跨模型仓外交接守卫 `handoff.py` 与可选跨客户端裸 `git diff` 硬拦截 Hook `guard_diff_hook.py`。
 > - **企业后端 / 数据库 / 多需求发版**：使用本仓 **`fl-ai-business`** —— 仅项目级叠加需求四件套、热冷台账、`Stop` 同步门禁钩子、发版规范与 Java / SQL 静态守卫 `scripts/agent_guard.py`。
 
 ---
@@ -70,7 +70,7 @@ fl-ai-business/
      ▼
 [2. 设与审]  写 01 顶部 30 秒契约卡；复杂需求按 fl-ai-universal/multi-agent.md + 业务补充跑主控 ↔ 红队评审
      ▼
-[3. 编与测]  S3 落地 → agent_guard.py --mode diff + 离线单测 → S4a/S4b 复审 → 对抗自检（Stop 钩子兜底文档同步）
+[3. 编与测]  编码落地 → agent_guard.py --mode diff + 离线单测 → 独立复审 → 对抗自检（Stop 钩子兜底文档同步）
      ▼
 [4. 备上线]  按 上线前发布批次规范.md 先出《上线前确认单》→ 人工确认后生成扁平发布包 → 上线后封存回写台账
 ```
@@ -101,10 +101,6 @@ python -B -X utf8 -m unittest discover -s scripts -p "test_*.py" -v
 
 ### 与 `fl-ai-universal` 配合及老项目安全升级
 - **双仓分工不重复**：已安装 `fl-ai-universal --global` 的用户，业务项目直接使用本仓 `AGENTS.md`（通用全局规则已约定“项目规则优先”），**切勿对已有业务版 `AGENTS.md` 再跑默认 `setup_project.py --target` 重复追加通用底线**。
-- **按需单装复习技能**：若仅想为业务仓项目级安装 `human-sync-gate` 而不动业务版 `AGENTS.md`，显式执行：
-  ```bash
-  python -B -X utf8 "<fl-ai-universal>/scripts/setup_project.py" --target "<your-repo>" --skip-agents --with-human-sync
-  ```
 - **老项目升级与边界**：已有业务项目升级 `AGENTS.md` 时按段落增量合并，保留项目定制条款；企业规则**仅项目级生效、不做全局安装**；`fl-ai-universal` 的 `setup_project.py --remove-global` **不会清理手工注册的 Hook**（卸载前请分别按 `hooks/README.md` 与 `fl-ai-universal/scripts/README.md` 解绑）。
 
 ---
