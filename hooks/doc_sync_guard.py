@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agent Stop hook: enforce project doc synchronization after business code edits.
+"""Antigravity Stop hook: flag possible documentation gaps after business edits.
 
 Universal / zero-hardcoded-mapping design:
 - Configures docs root via env `AI_WORKFLOW_DOCS_ROOT` or `.agents/doc_sync_guard.json`
@@ -8,8 +8,7 @@ Universal / zero-hardcoded-mapping design:
 - Only checks when dirty business source files were modified recently (default within 30 min).
 - Dynamically scans `<docs_root>/需求记录/*/(01-需求与设计.md, 02-开发清单.md)` to match
   changed source filenames/stems to their owning requirement directory without hardcoded mappings.
-- Falls back to requiring at least one requirement's 01/04 + `common/需求台账.md` to be updated
-  for brand-new files or newly created requirements.
+- Filenames and timestamps are hints only. Never write documents from this hook.
 """
 from __future__ import annotations
 
@@ -300,27 +299,27 @@ def evaluate(
     req_dirs = discover_requirements(resolved_docs_root)
     req_index = load_req_index(req_dirs)
 
-    matched_reqs: dict[str, list[str]] = {}
+    matched_reqs: dict[str, float] = {}
     unmapped_files: list[str] = []
-    for rel_path, _ in dirty:
+    for rel_path, edited_at in dirty:
         req = match_requirement_dynamic(rel_path, req_index)
         if req:
-            matched_reqs.setdefault(req, []).append(rel_path)
+            matched_reqs[req] = max(edited_at, matched_reqs.get(req, edited_at))
         else:
             unmapped_files.append(rel_path)
 
     missing_items: list[str] = []
     ledger = resolved_docs_root / "common" / "需求台账.md"
     if file_mtime(ledger) < threshold:
-        missing_items.append(f"公共台账：{ledger}（更新状态/下一步）")
+        missing_items.append(f"核对台账 {ledger} 的阶段、基线或下一步是否变化")
 
-    for req_name in sorted(matched_reqs.keys()):
+    for req_name, edited_at in sorted(matched_reqs.items()):
         req_dir = resolved_docs_root / "需求记录" / req_name
         doc01 = req_dir / "01-需求与设计.md"
         doc04 = req_dir / "04-变更记录.md"
-        if max(file_mtime(doc01), file_mtime(doc04)) < threshold:
+        if max(file_mtime(doc01), file_mtime(doc04)) < edited_at - grace_seconds:
             missing_items.append(
-                f"需求 [{req_name}]：{doc01}（原地更新现行设计）或 {doc04}（追加变更简记）"
+                f"候选需求 [{req_name}] 仅按文件名匹配，请先核实归属，再核对 01 现行口径或 04 变更记录"
             )
 
     if unmapped_files and not matched_reqs:
@@ -329,10 +328,8 @@ def evaluate(
             for d in req_dirs
         )
         if not any_req_updated:
-            existing_names = "、".join(d.name for d in req_dirs) or "（尚未建目录，请先按流程新建需求目录）"
             missing_items.append(
-                f"对应需求目录下的 01-需求与设计.md / 04-变更记录.md"
-                f"（未自动匹配到已有需求，改动源码：{', '.join(unmapped_files[:3])}；当前需求目录：{existing_names}）"
+                f"未确定归属，请核对当前需求的 01 或 04（{', '.join(unmapped_files[:3])}）"
             )
 
     if not missing_items:
@@ -343,11 +340,11 @@ def evaluate(
         changed_preview += f" 等共 {len(dirty)} 个文件"
 
     msg = (
-        f"【文档同步门禁】检测到本轮修改了业务源码（{changed_preview}），"
-        f"但以下项目文档尚未同步更新：\n"
-        + "\n".join(f"- {item}" for item in missing_items)
-        + "\n请立即按 AGENTS.md 文档同步规则补齐更新后再结束回复；"
-        "若本次仅为代码自查/零口径变动无需改设计文档，请在回复中说明原因后结束。"
+        f"【文档复核提醒】近期改动（{changed_preview}）。以下提示仅依据修改时间和文件名。\n"
+        + "\n".join(f"- {item}" for item in missing_items[:5])
+        + (f"\n另有 {len(missing_items) - 5} 项未展开。" if len(missing_items) > 5 else "")
+        + "\n仅在有权限且事实变化时更新对应记录。已提前同步或事实未变可直接结束，"
+        "不要刷新时间戳或改动无关需求。"
     )
     return {"decision": "continue", "reason": msg}
 

@@ -3,11 +3,12 @@
 > 核心原则：**凡是能用脚本、linter、类型或单测自动检查出的规矩，就不要写成大段自然语言堆在 `AGENTS.md` 或 skills 里靠 AI 自觉。**
 > **跨仓只读看改动 / 防万行大文件爆上下文与裸 `git diff` 拦截**：已独立维护于全领域通用姐妹仓 `fl-ai-universal`（直接运行 `python -X utf8 "<fl-ai-universal>/scripts/safe_diff.py" --repo .`，严格只读不碰暂存区、UTF-8 字节硬封顶 12 KB、非 Git 自动降级，无需在业务仓维护重复副本）。如需查看 `safe_diff.py` 已知只读边界（含仅看暂存区用 `git diff --cached --stat`）或挂载可选跨客户端 `guard_diff_hook.py` 硬拦截 Hook，详见 `fl-ai-universal/scripts/README.md`。
 
-## `agent_guard.py` 强制拦截的 10 类规则
+## `agent_guard.py` 检查范围
 
 | 规则 ID | 级别 | 替代了哪类纯文档规矩 |
 |---|---|---|
-| `sql-ddl` | `ERROR` | 正式建表/升级 SQL 严禁 `DROP TABLE` / `TRUNCATE`，新表必须使用 `CREATE TABLE IF NOT EXISTS` 并显式声明 `PRIMARY KEY`（自动剥离 `--`/`#`/`/* */` 注释与含 `''`/`\'` 转义的字符串字面量，防止误报） |
+| `sql-ddl` | `ERROR` | 跨行检查 `DROP TABLE`、`TRUNCATE` 和未用 `IF NOT EXISTS` 的 `CREATE TABLE`。跳过常见注释和字符串。严格模式检查建表文件是否包含 `PRIMARY KEY`，多张表或后续 `ALTER` 需逐表复核 |
+| `sql-dml` | `WARN` | 以分号分隔的普通 `UPDATE`、`DELETE` 缺少外层 `WHERE` 时提醒人工确认影响范围。子查询中的条件不算外层条件 |
 | `comment-hygiene` | `ERROR` | 拦截新增注释中的「冗余」「便于排查」「与现有风格一致」、内部需求编号（`需求一`/`需求2`）及 `（TABLE.COL）` 冗余括注（按文件类型精确识别注释，避免 `.py` 字符串中的 `//` 误报） |
 | `protected-files` | `ERROR` | 拦截 Git 暂存区中的本机启动/构建/配置文件（`Application.java`、`pom.xml`、`bootstrap.*`、`application*`、`logback*`） |
 | `encoding-mojibake` | `ERROR` | 拦截非 UTF-8 编码或新增代码中的 `\uFFFD` 乱码替换符 |
@@ -20,7 +21,11 @@
 
 > **拒绝静默假绿**：`--files` 传入不存在路径报 `input-path` 错误；`.agents/agent_guard.json` 损坏报 `config` 错误；`--mode diff`/`--mode all` 遇到非 Git 或损坏 `.git` 仓报 `git-status` 错误；兼容尚无首次 commit（unborn `HEAD`）的新仓。
 
+警告不改变退出码。SQL 静态检查不执行 SQL，无法证明过滤条件有效或脚本可上线。含 CTE、动态 SQL、存储过程或特殊方言时需人工核对。
+
 ## 使用方式
+
+`--mode diff` 检查相对 HEAD 的本地改动和未跟踪文件，不复查已经提交的批次。`--files` 读取指定磁盘文件的全文，至少传一个实际文件路径，不检查 Git 暂存区或新增类的配套测试。外置设计文档和发布 SQL 需显式传入。
 
 ```bash
 # 1. 仅校验当前改动与新增文件（日常编码 / 提交前推荐）

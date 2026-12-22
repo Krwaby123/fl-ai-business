@@ -9,7 +9,7 @@
 
 > **双仓怎么选**
 > - **通用底座 / 非业务项目**：使用姐妹仓 **`fl-ai-universal`** —— 含 6 条通用模板 `fl-ai-universal/templates/AGENTS.md`、多模型评审与交接主规范 `multi-agent.md`、支持 `--global` / `--remove-global` 与指纹无损一键 `--update`（`--expect-plan` 锁内验签）的 `setup_project.py`（配 `AI_SETUP.md`）、12 KB 只读预算守卫 `safe_diff.py`、仓外交接守卫 `handoff.py` 与可选跨客户端裸 `git diff` 硬拦截 Hook `guard_diff_hook.py`。
-> - **企业后端 / 数据库 / 多需求发版**：使用本仓 **`fl-ai-business`** —— 仅项目级叠加业务根模板 [templates/AGENTS.md](templates/AGENTS.md)、需求四件套、热冷台账、`Stop` 同步门禁钩子、发版规范与静态守卫 [scripts/agent_guard.py](scripts/agent_guard.py)。
+> - **企业后端 / 数据库 / 多需求发版**：使用本仓 **`fl-ai-business`** —— 仅项目级叠加业务根模板 [templates/AGENTS.md](templates/AGENTS.md)、需求四件套、热冷台账、`Stop` 文档复核提醒、发版规范与静态守卫 [scripts/agent_guard.py](scripts/agent_guard.py)。
 
 ---
 
@@ -20,10 +20,10 @@
 | 当前业务场景 | 直接动作或点读文档 | 省 Token 与防坑要点 |
 | :--- | :--- | :--- |
 | **省上下文看改动 / 跨模型复审** | `python -X utf8 "<fl-ai-universal>/scripts/safe_diff.py" --repo .` | 不碰暂存区、UTF-8 硬封顶 12 KB、只看范围加 `--stat`；可选 `guard_diff_hook.py` 见 `fl-ai-universal/scripts/README.md` |
-| **改完代码或文档做静态自检** | `python -B -X utf8 scripts/agent_guard.py --mode diff` | SQL 禁 `DROP TABLE`、注释卫生、受保护文件、UTF-8、单测卫生、`.ai-scratch/` 等杂文件与 30 秒契约卡全由脚本拦截 |
+| **改完代码或文档做静态自检** | `python -B -X utf8 scripts/agent_guard.py --mode diff` | 检查本地改动。已提交的发布批次和外置文件需单独核查，见 [守卫说明](scripts/README.md) |
 | **接入企业业务仓行为宪法** | 复制 [templates/AGENTS.md](templates/AGENTS.md) 到目标业务仓根目录 | 2 KB 内极简业务模板，含只读查库、临时文件边界、契约卡与热冷文档入口；切勿复制本仓根目录自用 [AGENTS.md](AGENTS.md) |
 | **复杂需求开启多模型联调** | 通用主规范见 `fl-ai-universal/multi-agent.md`，业务补充见 [common/需求开发通用流程.md](common/需求开发通用流程.md) 第五章 | 主流程与 `handoff.py` 归通用仓单点维护；业务仓仅叠加查库脱敏、文档域隔离与兄弟单测等 4 条增量 |
-| **建需求库 / 交测自检 / 备发版** | 按需点读 [common/需求开发通用流程.md](common/需求开发通用流程.md)、[common/代码自检与上线前核查清单.md](common/代码自检与上线前核查清单.md)、[release/上线前发布批次规范.md](release/上线前发布批次规范.md) | 热区仅读台账与当前 `01`，其余全放冷区按需查阅 |
+| **建需求库 / 交测自检 / 备发版** | 按需点读 [common/需求开发通用流程.md](common/需求开发通用流程.md)、[common/代码自检与上线前核查清单.md](common/代码自检与上线前核查清单.md)、[release/上线前发布批次规范.md](release/上线前发布批次规范.md) | 暂定实现、收到上线消息时查通用流程第二节 |
 
 ---
 
@@ -36,8 +36,8 @@
 | 痛点 | 本工作流的解法 |
 | :--- | :--- |
 | **1. 上下文爆炸与口径漂移** | **热冷分离 + 单点真相**：`需求台账.md` 唯一管进度与基线，`01-需求与设计.md` 原地覆盖，过程与历史沉入冷区按需读 |
-| **2. 纯文档规矩拦不住违规** | **Rules-as-Code**：[scripts/agent_guard.py](scripts/agent_guard.py) 硬拦截 SQL/注释/受保护文件/编码/单测/死链/契约卡/杂文件等 10 类规则，并对坏配置、缺文件、坏 Git 仓直接报错不假绿 |
-| **3. 改完代码漏同步文档** | **自动化 `Stop` 钩子**：[hooks/doc_sync_guard.py](hooks/doc_sync_guard.py)（Antigravity 协议）在修改源码或 `.sql` 未同步文档时收尾自动提醒 |
+| **2. 纯文档规矩拦不住违规** | [静态守卫](scripts/README.md) 检查 SQL、注释、受保护文件、编码、单测、死链、契约卡和杂文件，并区分错误与人工复核提醒 |
+| **3. 改完代码漏同步文档** | 可选的 [Antigravity Stop 钩子](hooks/README.md) 根据近期源码或 SQL 变化提醒核实文档归属，只更新变化的事实 |
 | **4. 顺风局盲区与隐蔽 Bug** | **对抗式自检门禁**：交测与发版前强制逐条过筛 [common/代码自检与上线前核查清单.md](common/代码自检与上线前核查清单.md) |
 | **5. 单模型盲点与多模型扯皮** | **通用 `multi-agent.md` + `handoff.py` + 业务补充**：通用仓单点管四条评审原则、开工门禁与仓外交接，本仓仅叠加查库脱敏、文档域隔离与兄弟单测增量 |
 | **6. 上线前文档杂乱难核对** | **扁平发布批次**：按 [release/上线前发布批次规范.md](release/上线前发布批次规范.md) 先过《上线前确认单》再生成固定结构发布包 |
@@ -54,13 +54,13 @@ fl-ai-business/
 ├── AGENTS.md                                  # 本仓自用维护规则，不分发
 ├── CHANGELOG.md                               # 版本演进与 v2.2 盲法消融数据
 ├── scripts/
-│   ├── README.md                              # 10 类规则清单、命令行用法与存量基线配置
+│   ├── README.md                              # 规则清单、命令行用法与存量基线配置
 │   ├── agent_guard.py                         # 零依赖 Python 3 静态守卫
 │   └── test_agent_guard.py                    # agent_guard.py 独立单元测试与模板预算测试
 ├── hooks/
 │   ├── README.md                              # Antigravity Stop 钩子接入、共存与卸载说明
 │   ├── hooks.json                             # Antigravity 钩子配置模板
-│   ├── doc_sync_guard.py                      # 文档同步门禁脚本（覆盖源码与 .sql DDL）
+│   ├── doc_sync_guard.py                      # 文档复核提醒脚本（覆盖源码与 .sql DDL）
 │   └── test_doc_sync_guard.py                 # doc_sync_guard.py 单元测试
 ├── common/                                    # 公共底座规范与模板（复制到 <docs-root>/common/）
 ├── templates/
@@ -76,7 +76,7 @@ fl-ai-business/
      ▼
 [2. 设与审]  写 01 顶部 30 秒契约卡；复杂需求按 fl-ai-universal/multi-agent.md + 业务补充跑主写方 ↔ 复审方评审
      ▼
-[3. 编与测]  编码落地 → agent_guard.py --mode diff + 离线单测 → 独立复审 → 对抗自检（Stop 钩子兜底文档同步）
+[3. 编与测]  编码落地 → agent_guard.py --mode diff + 离线单测 → 独立复审 → 对抗自检（可选 Stop 钩子提醒复核文档）
      ▼
 [4. 备上线]  按 上线前发布批次规范.md 先出《上线前确认单》→ 人工确认后生成扁平发布包 → 上线后封存回写台账
 ```
@@ -98,7 +98,7 @@ fl-ai-business/
 - 若使用 Antigravity，按 [hooks/README.md](hooks/README.md) 配置 `<your-repo>/.agents/hooks.json` 与 `<your-repo>/.agents/hooks/doc_sync_guard.py`。
 
 ### 第 3 步 · 日常节奏与必跑命令
-- **开工**：只读 `<docs-root>/common/需求台账.md` + 当前需求的 `01-需求与设计.md`；改完必跑守卫与单测（macOS / Linux 替换 `python` 为 `python3`）：
+- 按项目 `AGENTS.md` 定位需求。改完运行守卫与单测（macOS / Linux 无 `python` 时用 `python3`）。
 
 ```bash
 python -B -X utf8 scripts/agent_guard.py --mode diff
@@ -115,5 +115,5 @@ python -B -X utf8 -m unittest discover -s scripts -p "test_*.py" -v
 
 ## 版本演进与许可
 
-- **当前版本 `v2.10`**：对齐 `fl-ai-universal` 最新工程体系——拆分根 `AGENTS.md` 与 2 KB 分发模板 `templates/AGENTS.md`（附字节预算单测）、新增轻量 `AI_SETUP.md`、精简移除无脚本兜底的“考我两题”话术，并集中修复 `agent_guard.py` 与 `doc_sync_guard.py` 的多项实查盲区。完整演进记录见 [CHANGELOG.md](CHANGELOG.md)。
+- 已发布版本与本轮未发布变更见 [CHANGELOG.md](CHANGELOG.md)。
 - **License**：[MIT](LICENSE) © Krwaby123

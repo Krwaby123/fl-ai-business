@@ -2,6 +2,7 @@
 """Unit tests for scripts/agent_guard.py."""
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import sys
@@ -52,6 +53,59 @@ class AgentGuardTest(unittest.TestCase):
         self.assertTrue(any("CREATE TABLE IF NOT EXISTS" in m for m in msgs))
         self.assertTrue(any("TRUNCATE" in m for m in msgs))
         self.assertTrue(any("PRIMARY KEY" in m for m in msgs))
+
+    def test_multiline_sql_preserves_lines_and_legacy_severity(self) -> None:
+        sql = (
+            "SELECT 'drop table ghost';\nDROP /* note */\n TABLE old;\n"
+            "TRUNCATE\n TABLE t;\nCREATE\n TABLE t (id int primary key);\n"
+            "CREATE TABLE\n IF /* note */ NOT EXISTS b(id int primary key);\n"
+            "SELECT TRUNCATE (cost, 2) FROM t;"
+        )
+        legacy = {"db/old.sql"}
+        for strict, expected in ((False, "WARN"), (True, "ERROR")):
+            findings = guard.check_sql_content("db/old.sql", sql, strict, legacy, legacy)
+            self.assertEqual(
+                [(2, expected), (4, "ERROR"), (6, expected)],
+                sorted((f.line, f.severity) for f in findings),
+            )
+
+    def test_quoted_identifiers_and_literals_do_not_hide_next_statement(self) -> None:
+        sql = (
+            'SELECT `drop table`, "a"";truncate t" FROM sample;\n'
+            'TRUNCATE "orders";\n'
+            'UPDATE `order;items` SET `where`=1;\n'
+            'DELETE FROM orders WHERE id=2;'
+        )
+        findings = guard.check_sql_content("db/quoted.sql", sql, strict=True)
+        self.assertEqual([("sql-ddl", 2), ("sql-dml", 3)], [(f.rule, f.line) for f in findings])
+
+    def test_unfiltered_dml_warns_only_for_outer_statement(self) -> None:
+        sql = (
+            "\ufeffUPDATE t SET s = 'a; WHERE id=1';\n"
+            "DELETE FROM t /* WHERE id=1 */;\n"
+            "UPDATE t SET s = (SELECT s FROM b WHERE id=1);\n"
+            "DELETE t FROM t JOIN b ON b.id=t.id;\n"
+            "UPDATE t SET `where`=1;\n"
+            "UPDATE t SET s=(SELECT s FROM b WHERE id=1)\n WHERE id=2;\n"
+            "DELETE FROM t WHERE id=1; SELECT * FROM t FOR UPDATE;\n"
+            "INSERT INTO t VALUES(1) ON DUPLICATE KEY UPDATE x=1;"
+        )
+        found = guard.check_sql_content("db/edit.sql", sql, strict=True)
+        self.assertEqual([1, 2, 3, 4, 5], [f.line for f in found])
+        self.assertTrue(all(f.rule == "sql-dml" and f.severity == "WARN" for f in found))
+
+    def test_release_sql_outside_repo_and_project_below_build_dir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "build" / "project"
+            root.mkdir(parents=True)
+            release = Path(tmp) / "上线脚本.SQL"
+            release.write_text("DROP\nTABLE bad;", encoding="utf-8")
+            findings = guard.run_checks(root, "diff", explicit_files=[str(release)])
+            self.assertEqual([("sql-ddl", "ERROR")], [(f.rule, f.severity) for f in findings])
+            shutil.copy(release, root / "change.SQL")
+            (root / "target").mkdir()
+            shutil.copy(release, root / "target" / "generated.sql")
+            self.assertEqual(["change.SQL"], [f.file for f in guard.run_checks(root, "repo")])
 
     def test_comment_hygiene_rejects_banned_patterns(self) -> None:
         lines = [
@@ -338,6 +392,29 @@ class BusinessTemplateBudgetTest(unittest.TestCase):
 
     TEMPLATE_BUDGET_BYTES = 2048
 
+    def test_docs_after_template_rename_and_release_copy(self) -> None:
+        source = Path(__file__).resolve().parents[1]
+        if not (source / "templates/AGENTS.md").is_file():
+            self.skipTest("business templates not distributed to this project")
+        with tempfile.TemporaryDirectory() as tmp:
+            docs = Path(tmp) / "docs"
+            common = docs / "common"
+            common.mkdir(parents=True)
+            for item in (source / "common").glob("*.md"):
+                shutil.copyfile(item, common / item.name.replace(".template.md", ".md"))
+            release = docs / "发布批次" / "上线前发布批次规范.md"
+            release.parent.mkdir()
+            shutil.copyfile(source / "release" / release.name, release)
+            for name in ("需求台账", "决策记录", "开发环境信息", "代码自检与上线前核查清单"):
+                self.assertTrue((common / (name + ".md")).is_file(), name)
+            for doc in (common / "需求开发通用流程.md", release):
+                body = doc.read_text(encoding="utf-8")
+                # Ignore example links inside the sample release package.
+                prose = re.sub(r"```.*?```", "", body, flags=re.DOTALL)
+                for target in re.findall(r"\]\(([^)]+)\)", prose):
+                    self.assertTrue((doc.parent / target).exists(), f"{doc.name}: {target}")
+                self.assertNotIn(".template.md", prose)
+
     def test_business_agents_template_budget_keywords_and_deployed_links(self) -> None:
         repo_root = Path(__file__).resolve().parents[1]
         tpl_path = repo_root / "templates" / "AGENTS.md"
@@ -360,6 +437,9 @@ class BusinessTemplateBudgetTest(unittest.TestCase):
             "safe_diff.py",
             "multi-agent.md",
             "scripts/agent_guard.py",
+            "需求开发通用流程.md",
+            "关闭待确认项前通读",
+            "其余按需",
         ):
             self.assertIn(required, text, f"templates/AGENTS.md missing required guardrail '{required}'")
 

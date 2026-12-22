@@ -6,7 +6,7 @@ Philosophy:
   Keep AGENTS.md strictly to irreducible human-judgment and external-environment red lines.
 
 Checks enforced:
-  1. sql-ddl              No executable DROP TABLE / TRUNCATE; require CREATE TABLE IF NOT EXISTS & PRIMARY KEY.
+  1. sql-ddl / sql-dml    Check DDL and warn on UPDATE / DELETE without a top-level WHERE.
   2. comment-hygiene      No self-explanatory meta-phrases, internal requirement labels, or (TABLE.COL) clutter.
   3. protected-files      Block staging local-only startup/build/config files (pom.xml, Application.java, ...).
   4. encoding-mojibake    Reject invalid UTF-8 or newly introduced U+FFFD replacement chars.
@@ -26,6 +26,7 @@ import json
 import re
 import subprocess
 import sys
+from bisect import bisect_right
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Iterable
@@ -81,11 +82,8 @@ BANNED_COMMENT_TASK_NUM_RE = re.compile(r"需求[一二三四五六七八九十\
 BANNED_COMMENT_TABLE_COL_RE = re.compile(r"[（(]\s*[A-Za-z][A-Za-z0-9_]*\.[A-Za-z][A-Za-z0-9_]*\s*[）)]")
 
 DROP_TABLE_RE = re.compile(r"\bdrop\s+table\b", re.IGNORECASE)
-TRUNCATE_RE = re.compile(r"\btruncate\s+(?:table\s+)?[A-Za-z0-9_`\"\.]+", re.IGNORECASE)
-BARE_CREATE_TABLE_RE = re.compile(
-    r"\bcreate\s+table\s+(?!if\s+not\s+exists\b)([A-Za-z0-9_`\"\.]+)",
-    re.IGNORECASE,
-)
+TRUNCATE_RE = re.compile(r"\btruncate\s+(?=[\w`\"])", re.IGNORECASE)
+BARE_CREATE_TABLE_RE = re.compile(r"\bcreate\s+table\b(?!\s+if\s+not\s+exists\b)", re.IGNORECASE)
 CREATE_TABLE_ANY_RE = re.compile(r"\bcreate\s+table\b", re.IGNORECASE)
 PRIMARY_KEY_RE = re.compile(r"\bprimary\s+key\b", re.IGNORECASE)
 
@@ -154,51 +152,32 @@ def is_protected_local_file(rel_path: str, patterns: Iterable[str] = DEFAULT_PRO
 
 
 def strip_sql_comments_and_strings(sql: str) -> str:
-    """Replace SQL comments and quoted literals with spaces while preserving line numbers."""
+    """Mask comments and quoted text, keeping line breaks and identifier delimiters."""
     out: list[str] = []
     i = 0
     n = len(sql)
-    in_single = False
-    in_double = False
+    quote = ""
     while i < n:
         ch = sql[i]
         nxt = sql[i + 1] if i + 1 < n else ""
-        if in_single:
-            if ch == "\\" and nxt in ("'", "\\"):
+        if quote:
+            if quote != "`" and ch == "\\" and nxt in (quote, "\\"):
                 out.append("  ")
                 i += 2
                 continue
-            if ch == "'" and nxt == "'":
+            if ch == quote and nxt == quote:
                 out.append("  ")
                 i += 2
                 continue
-            if ch == "'":
-                in_single = False
+            if ch == quote:
+                quote = ""
             out.append("\n" if ch == "\n" else " ")
             i += 1
             continue
-        if in_double:
-            if ch == "\\" and nxt in ('"', "\\"):
-                out.append("  ")
-                i += 2
-                continue
-            if ch == '"' and nxt == '"':
-                out.append("  ")
-                i += 2
-                continue
-            if ch == '"':
-                in_double = False
-            out.append("\n" if ch == "\n" else " ")
-            i += 1
-            continue
-        if ch == "'":
-            in_single = True
-            out.append(" ")
-            i += 1
-            continue
-        if ch == '"':
-            in_double = True
-            out.append(" ")
+        if ch in ("'", '"', "`"):
+            quote = ch
+            # A quoted name can follow TRUNCATE even without the TABLE keyword.
+            out.append(" " if ch == "'" else ch)
             i += 1
             continue
         if (ch == "-" and nxt == "-") or (ch == "#" and (i == 0 or sql[i - 1] in " \t\r\n;")):
@@ -222,6 +201,26 @@ def strip_sql_comments_and_strings(sql: str) -> str:
     return "".join(out)
 
 
+def unfiltered_dml(cleaned: str) -> Iterable[tuple[int, str]]:
+    """Report simple statements only. A nested WHERE cannot limit the outer write."""
+    for statement in re.finditer(r"[^;]+", cleaned):
+        sql = statement.group()
+        verb = re.match(r"[\s\ufeff]*(update|delete)\b", sql, re.IGNORECASE)
+        if not verb:
+            continue
+        depth = 0
+        for token in re.finditer(r"[()]|\bwhere\b", sql, re.IGNORECASE):
+            value = token.group()
+            if value == "(":
+                depth += 1
+            elif value == ")":
+                depth -= 1
+            elif depth == 0 and value.lower() == "where":
+                break
+        else:
+            yield statement.start() + verb.start(1), verb.group(1).upper()
+
+
 def check_sql_content(
     rel_path: str,
     text: str,
@@ -233,32 +232,37 @@ def check_sql_content(
     bare_allow = legacy_bare_create_allowlist or set()
     findings: list[Finding] = []
     cleaned = strip_sql_comments_and_strings(text)
-    for idx, line in enumerate(cleaned.splitlines(), start=1):
-        if DROP_TABLE_RE.search(line):
-            sev = "ERROR" if (strict or rel_path not in drop_allow) else "WARN"
-            findings.append(
-                Finding("sql-ddl", sev, rel_path, idx, "Formal SQL must not contain DROP TABLE / DROP TABLE IF EXISTS.")
-            )
-        if TRUNCATE_RE.search(line):
-            findings.append(
-                Finding("sql-ddl", "ERROR", rel_path, idx, "Formal SQL must not contain unconditional TRUNCATE.")
-            )
-        m_create = BARE_CREATE_TABLE_RE.search(line)
-        if m_create:
-            sev = "ERROR" if (strict or rel_path not in bare_allow) else "WARN"
-            findings.append(
-                Finding("sql-ddl", sev, rel_path, idx, f"Use CREATE TABLE IF NOT EXISTS for '{m_create.group(1)}'.")
-            )
-    if strict and CREATE_TABLE_ANY_RE.search(cleaned) and not PRIMARY_KEY_RE.search(cleaned):
+    newlines = [m.start() for m in re.finditer("\n", cleaned)]
+
+    def line_at(offset: int) -> int:
+        return 1 + bisect_right(newlines, offset)
+
+    for pattern, legacy, message in (
+        (DROP_TABLE_RE, rel_path in drop_allow, "Formal SQL must not contain DROP TABLE / DROP TABLE IF EXISTS."),
+        (TRUNCATE_RE, False, "Formal SQL must not contain unconditional TRUNCATE."),
+        (BARE_CREATE_TABLE_RE, rel_path in bare_allow, "Use CREATE TABLE IF NOT EXISTS."),
+    ):
+        severity = "WARN" if legacy and not strict else "ERROR"
+        for match in pattern.finditer(cleaned):
+            findings.append(Finding("sql-ddl", severity, rel_path, line_at(match.start()), message))
+
+    first_create = CREATE_TABLE_ANY_RE.search(cleaned)
+    if strict and first_create and not PRIMARY_KEY_RE.search(cleaned):
         findings.append(
-            Finding("sql-ddl", "ERROR", rel_path, 1, "New CREATE TABLE script must declare an explicit PRIMARY KEY.")
+            Finding("sql-ddl", "ERROR", rel_path, line_at(first_create.start()),
+                    "New CREATE TABLE script must declare an explicit PRIMARY KEY.")
+        )
+    for offset, verb in unfiltered_dml(cleaned):
+        findings.append(
+            Finding("sql-dml", "WARN", rel_path, line_at(offset),
+                    f"{verb} without a top-level WHERE. Verify affected rows before release.")
         )
     return findings
 
 
 def extract_comment_segments(rel_path: str, line: str) -> str:
     s = line.lstrip()
-    if rel_path.endswith(".sql"):
+    if rel_path.lower().endswith(".sql"):
         if "--" in line:
             return line.split("--", 1)[1]
         if s.startswith("#"):
@@ -672,11 +676,11 @@ def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = No
             raw = fp.read_bytes()
             findings.extend(check_mojibake_bytes(rel, raw, allow_legacy=False))
             text = raw.decode("utf-8", errors="replace")
-            if rel.endswith(".sql"):
+            if rel.lower().endswith(".sql"):
                 findings.extend(check_sql_content(rel, text, strict=True))
             if rel.endswith("01-需求与设计.md"):
                 findings.extend(check_contract_card(rel, text, strict=True, max_lines=card_max_lines))
-            if rel.endswith((".java", ".sql", ".py", ".ts", ".js")):
+            if rel.lower().endswith((".java", ".sql", ".py", ".ts", ".js")):
                 numbered = list(enumerate(text.splitlines(), start=1))
                 findings.extend(check_comment_lines(rel, numbered))
                 findings.extend(check_test_hygiene(rel, numbered))
@@ -709,8 +713,8 @@ def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = No
         )
 
     if mode in ("all", "repo"):
-        for sql in sorted(repo_root.rglob("*.sql")):
-            if any(part in skip_dirs for part in sql.parts):
+        for sql in sorted(repo_root.rglob("*.[sS][qQ][lL]")):
+            if not sql.is_file() or any(part in skip_dirs for part in sql.relative_to(repo_root).parts):
                 continue
             rel = norm_rel(sql, repo_root)
             findings.extend(
@@ -733,7 +737,7 @@ def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = No
         findings.extend(check_doc_links(repo_root, doc_paths))
 
         for design_doc in sorted(repo_root.rglob("01-需求与设计.md")):
-            if any(part in skip_dirs for part in design_doc.parts):
+            if any(part in skip_dirs for part in design_doc.relative_to(repo_root).parts):
                 continue
             rel = norm_rel(design_doc, repo_root)
             findings.extend(
@@ -798,7 +802,7 @@ def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = No
         untracked_set = set(untracked)
         for urel in untracked:
             ufp = repo_root / urel
-            if ufp.is_file() and (urel.endswith((".java", ".sql", ".py", ".ts", ".js")) or urel.endswith("01-需求与设计.md")):
+            if ufp.is_file() and (urel.lower().endswith((".java", ".sql", ".py", ".ts", ".js")) or urel.endswith("01-需求与设计.md")):
                 raw = ufp.read_bytes()
                 findings.extend(check_mojibake_bytes(urel, raw, allow_legacy=False))
                 added_by_file[urel] = list(enumerate(raw.decode("utf-8", errors="replace").splitlines(), start=1))
@@ -822,7 +826,7 @@ def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = No
                 findings.extend(check_doc_links(repo_root, changed_docs))
 
         for rel, added_lines in added_by_file.items():
-            if rel.endswith(".sql"):
+            if rel.lower().endswith(".sql"):
                 fp = repo_root / rel
                 if fp.is_file():
                     findings.extend(check_sql_content(rel, fp.read_text(encoding="utf-8", errors="replace"), strict=True))
@@ -837,7 +841,7 @@ def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = No
                             max_lines=card_max_lines,
                         )
                     )
-            if rel.endswith((".java", ".sql", ".py", ".ts", ".js")):
+            if rel.lower().endswith((".java", ".sql", ".py", ".ts", ".js")):
                 findings.extend(check_comment_lines(rel, added_lines))
                 findings.extend(check_test_hygiene(rel, added_lines))
                 findings.extend(check_numeric_precision(rel, added_lines))
@@ -863,7 +867,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run executable repo guardrails (Rules-as-Code).")
     parser.add_argument("--repo", default=".", help="Repository root path")
     parser.add_argument("--mode", choices=("all", "repo", "diff"), default="all")
-    parser.add_argument("--files", nargs="*", help="Check specific files strictly")
+    parser.add_argument("--files", nargs="+", help="Check specific files strictly")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
     args = parser.parse_args(argv)
 

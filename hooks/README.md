@@ -1,18 +1,18 @@
-# 文档同步自动门禁钩子（`Stop` Hook）
+# 文档同步提醒（Antigravity Stop Hook）
 
 > 解决 AI 改完业务源码后“顺手忘了更新需求文档与需求台账”的老大难问题。
 > **支持协议范围**：当前脚本与 `hooks.json` 仅适配 **Antigravity `Stop` Hook 协议**（依赖 `continuationActive`、`terminationReason` 与 `{"decision": "continue"}` 协议），**不直接通用 Claude Code / OpenAI Codex CLI / Gemini CLI**。
 
 ## 工作原理
 
-`doc_sync_guard.py` 挂载在 Antigravity 的 `Stop` 生命周期钩子上（在 AI 准备结束本轮回复前自动触发，纯本地只读校验，耗时通常 `< 200ms`）：
+`doc_sync_guard.py` 在正常结束回复前只读检查近期改动。它只能提示可能的遗漏，不能判断需求归属、业务拍板或文档内容是否正确。
 
-1. **只拦截真正的业务源码与 DDL 改动**：以只读安全参数执行 `git --no-optional-locks -c core.quotepath=false -c diff.autoRefreshIndex=false -c core.fsmonitor=false status --porcelain --untracked-files=all`（展开新建未跟踪目录，且不刷新 `.git/index`），筛查最近 30 分钟内修改过的业务源码（默认 `src/main/`、`src/`）及仓库内 `.sql` DDL 脚本（默认 `ddl_extensions: [".sql"]`，自动排除 `src/test/`、`.ai-scratch/` 及 `RL-B10` 本机禁提文件，避免对前几天遗留脏文件误报）。
-2. **零硬编码动态匹配归属需求**：自动扫描 `<docs-root>/需求记录/*/(01-需求与设计.md, 02-开发清单.md)`，根据本次改动源码的文件名/词干自动反查它归属哪个需求目录。
-3. **校验最后修改时间（带 90 秒并发宽限窗口）**：
-   - 检查 `<docs-root>/common/需求台账.md` 是否已同步更新；
-   - 检查归属需求的 `01-需求与设计.md` 或 `04-变更记录.md` 是否已同步更新（若为全新类无法唯一匹配，则要求至少任意 1 个需求的 `01`/`04` 已同步）。
-4. **未同步则自动拦截**：返回 `{"decision": "continue", "reason": "【文档同步门禁】..."}`，驱动 AI 当轮补齐文档后再结束；当次已被续跑（`continuationActive=true`）或非正常结束时自动放行，防止死循环。
+1. **筛选候选改动**：以只读安全参数执行 `git --no-optional-locks -c core.quotepath=false -c diff.autoRefreshIndex=false -c core.fsmonitor=false status --porcelain --untracked-files=all`（展开新建未跟踪目录，且不刷新 `.git/index`），筛查最近 30 分钟内修改过的业务源码（默认 `src/main/`、`src/`）及仓库内 `.sql` DDL 脚本（默认 `ddl_extensions: [".sql"]`，自动排除 `src/test/`、`.ai-scratch/` 及 `RL-B10` 本机禁提文件，避免对前几天遗留脏文件误报）。
+2. **匹配候选需求**。在各需求的 `01` 和 `02` 中查文件名或词干，仅唯一命中时提示候选。历史需求也可能引用同一文件，须核实归属。
+3. **按时间提醒**。台账对照最新改动，每个候选需求的 `01` 或 `04` 对照该需求自己的最新改动，默认宽限 90 秒。
+   - 全部无法匹配时，只检查是否有任一需求近期更新过 `01` 或 `04`。仅部分匹配时未匹配的文件没有归属保证。
+   - 先写文档后改代码也可能触发。已同步或事实未变可直接结束，不改无关需求，不刷新时间戳。
+4. **每轮回复结束时最多提醒一次**，在默认的 30 分钟窗口内，后续回复仍可能重复提醒。返回 `{"decision": "continue", "reason": "..."}` 供当轮复核。已续跑或非正常结束时返回 `allow`。未安装 Hook 的项目仍按项目规则核对。
 
 ---
 
@@ -83,7 +83,7 @@
   }
   ```
 
-> 若 `AI_WORKFLOW_DOCS_ROOT` 与 `doc_sync_guard.json` 均未配置，脚本会安全返回 `{"decision": "allow"}`；若 `doc_sync_guard.json` JSON 语法损坏，会向 `stderr` 输出诊断警告并保持 fail-open，不阻塞正常开发。非 Java 业务仓可通过 `extra_ignored_patterns`（追加）或 `ignored_path_patterns`（全量覆盖）忽略本地配置文件。
+> JSON 损坏会向 `stderr` 告警并忽略该文件。若环境变量仍提供有效文档库，会按默认规则继续检查；没有有效文档库则返回 `allow`。可用 `extra_ignored_patterns` 追加忽略项，或用 `ignored_path_patterns` 整体替换。
 
 ---
 

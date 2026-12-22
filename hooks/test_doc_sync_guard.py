@@ -69,6 +69,29 @@ class DocSyncGuardTest(unittest.TestCase):
             self.assertEqual("continue", result["decision"])
             self.assertIn("NewFeatureService.java", result["reason"])
             self.assertIn("需求台账.md", result["reason"])
+            self.assertIn("事实未变可直接结束", result["reason"])
+            self.assertNotIn("请立即", result["reason"])
+
+    def test_two_requirements_use_separate_edit_times_and_only_suggest_matches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            docs = root / "docs"
+            now = time.time()
+            _, first = _create_docs_root(docs, doc_mtime=now)
+            first.write_text("OrderSync.java", encoding="utf-8")
+            os.utime(first, (now - 500, now - 500))
+            second = first.parent.parent / "other" / first.name
+            second.parent.mkdir()
+            second.write_text("NewFeature.java", encoding="utf-8")
+            os.utime(second, (now - 600, now - 600))
+            dirty = [("src/OrderSync.java", now - 550), ("src/NewFeature.java", now)]
+            result = hook.evaluate({}, root, docs_root=docs, dirty_override=dirty)
+            self.assertEqual("continue", result["decision"])
+            self.assertNotIn(first.parent.name, result["reason"])
+            self.assertIn("候选需求 [other]", result["reason"])
+            self.assertIn("先核实归属", result["reason"])
+            os.utime(second, (now, now))
+            self.assertEqual({"decision": "allow"}, hook.evaluate({}, root, docs_root=docs, dirty_override=dirty))
 
     def test_synced_docs_within_grace_window_returns_allow_in_real_git_repo(self) -> None:
         self.assertIsNotNone(shutil.which("git"), "git CLI is required for this test")
@@ -207,6 +230,10 @@ class DocSyncGuardTest(unittest.TestCase):
                     res = hook.evaluate({"terminationReason": "NO_TOOL_CALL"}, repo_root, now_ts=now)
                 self.assertEqual({"decision": "allow"}, res)
                 self.assertIn("Warning:", err_buf.getvalue())
+                clean_env["AI_WORKFLOW_DOCS_ROOT"] = str(docs_root)
+                with redirect_stderr(err_buf):
+                    res = hook.evaluate({}, repo_root, now_ts=now)
+                self.assertEqual("continue", res["decision"])
 
 
 if __name__ == "__main__":
