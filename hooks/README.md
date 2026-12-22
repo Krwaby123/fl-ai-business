@@ -7,7 +7,7 @@
 
 `doc_sync_guard.py` 挂载在 Antigravity 的 `Stop` 生命周期钩子上（在 AI 准备结束本轮回复前自动触发，纯本地只读校验，耗时通常 `< 200ms`）：
 
-1. **只拦截真正的业务源码改动**：以只读安全参数执行 `git --no-optional-locks -c core.quotepath=false -c diff.autoRefreshIndex=false -c core.fsmonitor=false status --porcelain --untracked-files=all`（展开新建未跟踪目录，且不刷新 `.git/index`），仅筛查最近 30 分钟内被修改过的业务源码（自动忽略 `Application.java`、`pom.xml`、`bootstrap.*`、`application*`、`logback*` 等 `RL-B10` 本机禁提文件，避免对前几天遗留脏文件误报）。
+1. **只拦截真正的业务源码与 DDL 改动**：以只读安全参数执行 `git --no-optional-locks -c core.quotepath=false -c diff.autoRefreshIndex=false -c core.fsmonitor=false status --porcelain --untracked-files=all`（展开新建未跟踪目录，且不刷新 `.git/index`），筛查最近 30 分钟内修改过的业务源码（默认 `src/main/`、`src/`）及仓库内 `.sql` DDL 脚本（默认 `ddl_extensions: [".sql"]`，自动排除 `src/test/`、`.ai-scratch/` 及 `RL-B10` 本机禁提文件，避免对前几天遗留脏文件误报）。
 2. **零硬编码动态匹配归属需求**：自动扫描 `<docs-root>/需求记录/*/(01-需求与设计.md, 02-开发清单.md)`，根据本次改动源码的文件名/词干自动反查它归属哪个需求目录。
 3. **校验最后修改时间（带 90 秒并发宽限窗口）**：
    - 检查 `<docs-root>/common/需求台账.md` 是否已同步更新；
@@ -76,12 +76,14 @@
   {
     "docs_root": "D:/your-project-docs",
     "source_prefixes": ["src/main/", "src/"],
+    "ddl_extensions": [".sql"],
+    "extra_ignored_patterns": ["(^|/)settings_local\\.py$"],
     "recent_edit_window_seconds": 1800,
     "doc_sync_grace_seconds": 90
   }
   ```
 
-> 若 `AI_WORKFLOW_DOCS_ROOT` 与 `doc_sync_guard.json` 均未配置，脚本会安全返回 `{"decision": "allow"}`，不会阻塞正常开发。
+> 若 `AI_WORKFLOW_DOCS_ROOT` 与 `doc_sync_guard.json` 均未配置，脚本会安全返回 `{"decision": "allow"}`；若 `doc_sync_guard.json` JSON 语法损坏，会向 `stderr` 输出诊断警告并保持 fail-open，不阻塞正常开发。非 Java 业务仓可通过 `extra_ignored_patterns`（追加）或 `ignored_path_patterns`（全量覆盖）忽略本地配置文件。
 
 ---
 

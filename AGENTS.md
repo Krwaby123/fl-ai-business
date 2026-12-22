@@ -1,20 +1,11 @@
-# AI 工作约束（企业业务项目极简根模板）
+# AGENTS.md · fl-ai-business 自用
 
-> 将本文件放到企业业务代码仓库根目录，并替换 `<docs-root>` 为实际项目文档库路径（若为游戏、工具脚本等非业务空项目，请改用通用姐妹仓 `fl-ai-universal/templates/AGENTS.md`）。
-> 设计原则：**能由脚本/测试/钩子机械拦截的规矩（SQL 禁 `DROP TABLE`/`TRUNCATE`、注释规范、本机禁提文件、UTF-8 编码、单测卫生、文档同步）已下沉到 `scripts/agent_guard.py` 与可选文档同步钩子，此处仅保留程序无法替代的人工判断红线与关键入口。**
+> 本文件只管维护本仓。分发给企业业务项目的模板在 `templates/AGENTS.md`，别把本文件复制出去。
 
-1. **数据库默认只读**：建表、改结构、插/改/删数前先列出完整 SQL 与影响范围待确认；勿将 DDL 放进事务试跑（DDL 隐式提交）；造测试数用独立 `_TEST` 临时表并在测完清理。
-2. **禁触副作用任务与共享环境**：不真跑带业务副作用的定时任务（派发、下发、外呼、发信、扣费）；重启服务或操作共享库前先确认。
-3. **存量与新代码区分**：存量他人代码调整旧逻辑时只注释、不删除；本需求新建类及自写新代码直接删改，不留废弃注释。
-4. **Git 边界与实跑举证**：默认不执行 `git commit`、`git push`、切分支或 `git add .`，仅报告改动文件；未真实执行校验与测试不宣称“已完成”，结论须附命令与输出。
-5. **外部文档热冷入口**（无独立文档库的轻量/空项目可跳过本条）：
-   - 开工只读热区：`<docs-root>/common/需求台账.md` + 当前这 1 个需求的 `01-需求与设计.md`（仅施工期加读 `02-开发清单.md`）；其余文档（`03`/`04`/`materials/`、`<docs-root>/common/开发环境信息.md` 前 50 行、`<docs-root>/common/需求开发通用流程.md`）均按需点读；
-   - 硬禁读区：**严禁读取 `<docs-root>/过旧文档梳理（永久不读）/`**；
-   - 交测/发版前门禁：逐条核对 `<docs-root>/common/代码自检与上线前核查清单.md`。
-6. **双路口人脑沉淀门禁（防黑盒、绝不自动弹窗阻断）**：
-   - 交互式方案拍板前（不建需求目录的零散小补丁可跳过）：纯文本完成 `01-需求与设计.md` 顶部「30秒人话契约卡」（自己话复述目标/前提/不做边界 ≤5 行 + 表/中文枚举/状态流转/3 条底线，零类名，绝不弹窗）；负责人已明确授权直接执行时不重复等待。
-   - 编码/跑测/封单与无人值守任务：**严禁自动调用 `ask_question` 等弹窗阻断执行**；仅负责人主动喊“考我两题”时，才弹 2 道 15 秒一键点选场景题（答错 2 句+表字段纠偏）并自动增量刷新项目速记卡。
-7. **本地校验、省上下文看改动与测试命令**（按项目实际替换单测命令）：
-   - 预算看改动：`python -X utf8 "<fl-ai-universal>/scripts/safe_diff.py" --repo .`（严格只读不碰暂存区、UTF-8 字节硬封顶 12 KB；非 Git 自动降级为只读元数据清单，坏仓报错不误判 Clean）
-   - 静态守卫：`python -B -X utf8 scripts/agent_guard.py --mode diff`
-   - 单元测试：`<替换为本项目离线单测命令，例如 mvn test / pytest / scripts/run_junit.py>`
+1. **通用底线**：遵循 `fl-ai-universal` 的 1～5 条通用底线（Git 边界、实跑举证、改动克制与临时文件、动手前复述与先确认、省上下文看改动）。
+2. **测试与自检命令**：零依赖，只需 Python 3：
+   - `python -B -X utf8 -m unittest discover -s scripts -p "test_*.py" -v`
+   - `python -B -X utf8 -m unittest discover -s hooks -p "test_*.py" -v`
+   - `python -B -X utf8 scripts/agent_guard.py --mode all`
+3. **改模板要连带检查**：`templates/AGENTS.md` 受 `test_agent_guard.py` 字节预算与关键字单测约束；`templates/requirement/01-需求与设计.md` 契约卡结构受 `check_contract_card` 校验；改动后必须跑全量测试。
+4. **文档分工**：`README.md` 给人看与导航，`AI_SETUP.md` 给执行接入/升级的 AI，`scripts/README.md` 与 `hooks/README.md` 分别是静态守卫与 `Stop` 钩子的唯一维护点，多模型主规范归 `fl-ai-universal/multi-agent.md`，同一事实只写一处。

@@ -67,7 +67,13 @@ DEFAULT_STRAY_TEMP_PATTERNS = [
     r"^(?:tmp|temp)(?:[._-].*|\.[^.]+)?$",
     r"^debug[._-].*$",
     r"^scratch[._-].*$",
+    r"^\.ai-scratch$",
     r"\.(?:bak|orig|rej|tmp)$",
+]
+
+DEFAULT_STRAY_TEMP_DIR_PATTERNS = [
+    r"^\.ai-scratch$",
+    r"^(?:tmp|temp|scratch)(?:[._-].*)?$",
 ]
 
 BANNED_COMMENT_META_RE = re.compile(r"(?:冗余|便于排查|与现有风格一致|与项目风格一致)")
@@ -95,7 +101,7 @@ CONTRACT_CARD_CODE_LEAK_RE = re.compile(
 )
 
 
-def load_config(repo_root: Path) -> dict:
+def load_config_with_errors(repo_root: Path) -> tuple[dict, list[Finding]]:
     cfg = {
         "protected_patterns": list(DEFAULT_PROTECTED_PATTERNS),
         "legacy_sql_drop_allowlist": [],
@@ -105,19 +111,33 @@ def load_config(repo_root: Path) -> dict:
         "contract_card_max_lines": 35,
         "check_stray_temp_files": True,
         "stray_temp_patterns": list(DEFAULT_STRAY_TEMP_PATTERNS),
+        "stray_temp_dir_patterns": list(DEFAULT_STRAY_TEMP_DIR_PATTERNS),
         "doc_link_files": ["AGENTS.md", "README.md"],
         "require_test_for_new_business_classes": True,
         "test_required_subdirs": list(DEFAULT_TEST_REQUIRED_SUBDIRS),
         "skip_dirs": [".git", "target", "node_modules", "dist", "build", ".idea", ".venv"],
     }
+    config_findings: list[Finding] = []
     cfg_path = repo_root / ".agents" / "agent_guard.json"
     if cfg_path.is_file():
         try:
             user_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            config_findings.append(
+                Finding("config", "ERROR", ".agents/agent_guard.json", 1, f"Failed to parse JSON config: {exc}")
+            )
+        else:
             if isinstance(user_cfg, dict):
                 cfg.update(user_cfg)
-        except Exception:
-            pass
+            else:
+                config_findings.append(
+                    Finding("config", "ERROR", ".agents/agent_guard.json", 1, "Config root must be a JSON object.")
+                )
+    return cfg, config_findings
+
+
+def load_config(repo_root: Path) -> dict:
+    cfg, _ = load_config_with_errors(repo_root)
     return cfg
 
 
@@ -144,6 +164,10 @@ def strip_sql_comments_and_strings(sql: str) -> str:
         ch = sql[i]
         nxt = sql[i + 1] if i + 1 < n else ""
         if in_single:
+            if ch == "\\" and nxt in ("'", "\\"):
+                out.append("  ")
+                i += 2
+                continue
             if ch == "'" and nxt == "'":
                 out.append("  ")
                 i += 2
@@ -154,6 +178,14 @@ def strip_sql_comments_and_strings(sql: str) -> str:
             i += 1
             continue
         if in_double:
+            if ch == "\\" and nxt in ('"', "\\"):
+                out.append("  ")
+                i += 2
+                continue
+            if ch == '"' and nxt == '"':
+                out.append("  ")
+                i += 2
+                continue
             if ch == '"':
                 in_double = False
             out.append("\n" if ch == "\n" else " ")
@@ -169,7 +201,7 @@ def strip_sql_comments_and_strings(sql: str) -> str:
             out.append(" ")
             i += 1
             continue
-        if ch == "-" and nxt == "-":
+        if (ch == "-" and nxt == "-") or (ch == "#" and (i == 0 or sql[i - 1] in " \t\r\n;")):
             while i < n and sql[i] != "\n":
                 out.append(" ")
                 i += 1
@@ -227,8 +259,14 @@ def check_sql_content(
 def extract_comment_segments(rel_path: str, line: str) -> str:
     s = line.lstrip()
     if rel_path.endswith(".sql"):
-        return line.split("--", 1)[1] if "--" in line else ""
-    if s.startswith(("//", "/*", "*", "#")):
+        if "--" in line:
+            return line.split("--", 1)[1]
+        if s.startswith("#"):
+            return s[1:]
+        return ""
+    if rel_path.endswith(".py"):
+        return s if s.startswith("#") else ""
+    if s.startswith(("//", "/*", "*")):
         return s
     if "//" in line:
         before, after = line.split("//", 1)
@@ -386,11 +424,9 @@ def check_doc_links(repo_root: Path, doc_paths: Iterable[Path]) -> list[Finding]
         "common/",
         "templates/",
         "release/",
-        "multi-agent/",
         "src/",
         "document/",
         ".agents/",
-        ".trellis/",
         ".claude/",
         ".cursor/",
     )
@@ -503,47 +539,64 @@ def check_contract_card(
 def check_stray_temp_files(
     untracked_files: Iterable[str],
     patterns: Iterable[str] = DEFAULT_STRAY_TEMP_PATTERNS,
+    dir_patterns: Iterable[str] = DEFAULT_STRAY_TEMP_DIR_PATTERNS,
 ) -> list[Finding]:
     """Catch temporary/scratch/backup files accidentally left behind in the working tree."""
     findings: list[Finding] = []
     pat_list = list(patterns)
+    dir_pat_list = list(dir_patterns)
     for rel in untracked_files:
         norm = rel.replace("\\", "/")
-        name = Path(norm).name
-        if any(re.search(pat, name, re.IGNORECASE) for pat in pat_list):
+        parts = Path(norm).parts
+        name = parts[-1] if parts else norm
+        parent_parts = parts[:-1]
+        matched_dir = any(
+            any(re.search(pat, part, re.IGNORECASE) for pat in dir_pat_list)
+            for part in parent_parts
+        )
+        matched_name = any(re.search(pat, name, re.IGNORECASE) for pat in pat_list)
+        if matched_dir or matched_name:
             findings.append(
                 Finding(
                     "stray-temp-files",
                     "ERROR",
                     norm,
                     1,
-                    f"Untracked temporary/backup file '{name}' left in repo; move scratch scripts to OS temp dir and clean up.",
+                    f"Untracked temporary/backup file '{norm}' left in repo; place scratch files in OS temp 'ai-scratch/<project>/' (or clean '.ai-scratch/') and remove before delivery.",
                 )
             )
     return findings
 
 
+def run_git_checked(repo_root: Path, args: list[str]) -> tuple[int, str, str]:
+    try:
+        proc = subprocess.run(
+            [
+                "git",
+                "--no-optional-locks",
+                "-c",
+                "core.quotepath=false",
+                "-c",
+                "diff.autoRefreshIndex=false",
+                "-c",
+                "core.fsmonitor=false",
+                *args,
+            ],
+            cwd=str(repo_root),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+        )
+        return proc.returncode, proc.stdout, (proc.stderr or "").strip()
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return -1, "", str(exc)
+
+
 def run_git(repo_root: Path, args: list[str]) -> str:
-    proc = subprocess.run(
-        [
-            "git",
-            "--no-optional-locks",
-            "-c",
-            "core.quotepath=false",
-            "-c",
-            "diff.autoRefreshIndex=false",
-            "-c",
-            "core.fsmonitor=false",
-            *args,
-        ],
-        cwd=str(repo_root),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=15,
-    )
-    return proc.stdout if proc.returncode == 0 else ""
+    rc, out, _ = run_git_checked(repo_root, args)
+    return out if rc == 0 else ""
 
 
 def parse_unified_diff_added_lines(diff_text: str) -> dict[str, list[tuple[int, str]]]:
@@ -566,8 +619,32 @@ def parse_unified_diff_added_lines(diff_text: str) -> dict[str, list[tuple[int, 
     return added
 
 
+def _dedup_findings(findings: list[Finding]) -> list[Finding]:
+    seen: set[tuple[str, str, str, int, str]] = set()
+    deduped: list[Finding] = []
+    for f in findings:
+        key = (f.rule, f.severity, f.file, f.line, f.message)
+        if key not in seen:
+            seen.add(key)
+            deduped.append(f)
+    return deduped
+
+
+def _merge_added_lines(
+    target: dict[str, list[tuple[int, str]]],
+    extra: dict[str, list[tuple[int, str]]],
+) -> None:
+    for rel, lines in extra.items():
+        existing = target.setdefault(rel, [])
+        existing_set = set(existing)
+        for item in lines:
+            if item not in existing_set:
+                existing.append(item)
+                existing_set.add(item)
+
+
 def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = None) -> list[Finding]:
-    cfg = load_config(repo_root)
+    cfg, config_findings = load_config_with_errors(repo_root)
     skip_dirs = set(cfg["skip_dirs"])
     drop_allow = set(cfg["legacy_sql_drop_allowlist"])
     bare_allow = set(cfg["legacy_sql_bare_create_allowlist"])
@@ -575,23 +652,21 @@ def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = No
     card_allow = set(cfg["legacy_contract_card_allowlist"])
     card_max_lines = int(cfg.get("contract_card_max_lines", 35))
     prot_patterns = cfg["protected_patterns"]
-    findings: list[Finding] = []
-
-    staged = [
-        ln.strip()
-        for ln in run_git(repo_root, ["diff", "--no-ext-diff", "--no-textconv", "--cached", "--name-only"]).splitlines()
-        if ln.strip()
-    ]
-    for rel in staged:
-        if is_protected_local_file(rel, prot_patterns):
-            findings.append(
-                Finding("protected-files", "ERROR", rel, 1, "Local-only config/startup/build file must not be staged.")
-            )
+    findings: list[Finding] = list(config_findings)
 
     if explicit_files:
         for fstr in explicit_files:
             fp = (repo_root / fstr).resolve() if not Path(fstr).is_absolute() else Path(fstr)
             if not fp.is_file():
+                findings.append(
+                    Finding(
+                        "input-path",
+                        "ERROR",
+                        fstr.replace("\\", "/"),
+                        1,
+                        f"Explicitly specified path does not exist or is not a regular file: '{fstr}'.",
+                    )
+                )
                 continue
             rel = norm_rel(fp, repo_root)
             raw = fp.read_bytes()
@@ -606,7 +681,32 @@ def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = No
                 findings.extend(check_comment_lines(rel, numbered))
                 findings.extend(check_test_hygiene(rel, numbered))
                 findings.extend(check_numeric_precision(rel, numbered))
-        return findings
+        return _dedup_findings(findings)
+
+    rc_wt, out_wt, err_wt = run_git_checked(repo_root, ["rev-parse", "--is-inside-work-tree"])
+    in_git_worktree = rc_wt == 0 and out_wt.strip().lower() != "false"
+    staged: list[str] = []
+
+    if in_git_worktree:
+        rc_st, out_st, err_st = run_git_checked(
+            repo_root, ["diff", "--no-ext-diff", "--no-textconv", "--cached", "--name-only"]
+        )
+        if rc_st != 0:
+            findings.append(
+                Finding("git-status", "ERROR", ".", 1, f"git diff --cached failed: {err_st or f'exit {rc_st}'}")
+            )
+        else:
+            staged = [ln.strip() for ln in out_st.splitlines() if ln.strip()]
+            for rel in staged:
+                if is_protected_local_file(rel, prot_patterns):
+                    findings.append(
+                        Finding("protected-files", "ERROR", rel, 1, "Local-only config/startup/build file must not be staged.")
+                    )
+    elif mode in ("all", "diff"):
+        detail = err_wt or out_wt.strip() or f"exit {rc_wt}"
+        findings.append(
+            Finding("git-status", "ERROR", ".", 1, f"Git inspection failed (invalid/corrupt repo or git unavailable): {detail}")
+        )
 
     if mode in ("all", "repo"):
         for sql in sorted(repo_root.rglob("*.sql")):
@@ -646,23 +746,80 @@ def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = No
                 )
             )
 
-    if mode in ("all", "diff"):
-        diff_text = run_git(repo_root, ["diff", "--no-ext-diff", "--no-textconv", "-U0", "HEAD"])
-        added_by_file = parse_unified_diff_added_lines(diff_text)
-        untracked = [
-            ln.strip()
-            for ln in run_git(repo_root, ["ls-files", "--others", "--exclude-standard"]).splitlines()
-            if ln.strip()
-        ]
+    if mode in ("all", "diff") and in_git_worktree:
+        added_by_file: dict[str, list[tuple[int, str]]] = {}
+        rc_head, _, _ = run_git_checked(repo_root, ["rev-parse", "--verify", "HEAD"])
+        if rc_head == 0:
+            rc_d, diff_text, err_d = run_git_checked(repo_root, ["diff", "--no-ext-diff", "--no-textconv", "-U0", "HEAD"])
+            if rc_d != 0:
+                findings.append(
+                    Finding("git-status", "ERROR", ".", 1, f"git diff HEAD failed: {err_d or f'exit {rc_d}'}")
+                )
+            else:
+                added_by_file = parse_unified_diff_added_lines(diff_text)
+        else:
+            rc_dc, diff_cached, err_dc = run_git_checked(
+                repo_root, ["diff", "--no-ext-diff", "--no-textconv", "-U0", "--cached"]
+            )
+            rc_dw, diff_wt, err_dw = run_git_checked(repo_root, ["diff", "--no-ext-diff", "--no-textconv", "-U0"])
+            if rc_dc != 0:
+                findings.append(
+                    Finding("git-status", "ERROR", ".", 1, f"git diff --cached failed: {err_dc or f'exit {rc_dc}'}")
+                )
+            else:
+                _merge_added_lines(added_by_file, parse_unified_diff_added_lines(diff_cached))
+            if rc_dw != 0:
+                findings.append(
+                    Finding("git-status", "ERROR", ".", 1, f"git diff failed: {err_dw or f'exit {rc_dw}'}")
+                )
+            else:
+                _merge_added_lines(added_by_file, parse_unified_diff_added_lines(diff_wt))
+
+        rc_sa, out_sa, err_sa = run_git_checked(
+            repo_root, ["diff", "--no-ext-diff", "--no-textconv", "--cached", "--diff-filter=A", "--name-only"]
+        )
+        if rc_sa != 0:
+            findings.append(
+                Finding("git-status", "ERROR", ".", 1, f"git diff --cached --diff-filter=A failed: {err_sa or f'exit {rc_sa}'}")
+            )
+            staged_added: list[str] = []
+        else:
+            staged_added = [ln.strip() for ln in out_sa.splitlines() if ln.strip()]
+
+        rc_u, out_u, err_u = run_git_checked(repo_root, ["ls-files", "--others", "--exclude-standard"])
+        if rc_u != 0:
+            findings.append(
+                Finding("git-status", "ERROR", ".", 1, f"git ls-files failed: {err_u or f'exit {rc_u}'}")
+            )
+            untracked: list[str] = []
+        else:
+            untracked = [ln.strip() for ln in out_u.splitlines() if ln.strip()]
+
+        untracked_set = set(untracked)
         for urel in untracked:
             ufp = repo_root / urel
-            if ufp.is_file() and (urel.endswith((".java", ".sql")) or urel.endswith("01-需求与设计.md")):
-                added_by_file[urel] = list(enumerate(ufp.read_text(encoding="utf-8", errors="replace").splitlines(), start=1))
+            if ufp.is_file() and (urel.endswith((".java", ".sql", ".py", ".ts", ".js")) or urel.endswith("01-需求与设计.md")):
+                raw = ufp.read_bytes()
+                findings.extend(check_mojibake_bytes(urel, raw, allow_legacy=False))
+                added_by_file[urel] = list(enumerate(raw.decode("utf-8", errors="replace").splitlines(), start=1))
 
+        new_candidates = list(dict.fromkeys([*untracked, *staged_added]))
         if cfg.get("require_test_for_new_business_classes"):
-            findings.extend(check_new_business_classes_have_tests(repo_root, untracked, cfg["test_required_subdirs"]))
+            findings.extend(check_new_business_classes_have_tests(repo_root, new_candidates, cfg["test_required_subdirs"]))
         if cfg.get("check_stray_temp_files", True):
-            findings.extend(check_stray_temp_files(untracked, cfg.get("stray_temp_patterns", DEFAULT_STRAY_TEMP_PATTERNS)))
+            findings.extend(
+                check_stray_temp_files(
+                    untracked,
+                    cfg.get("stray_temp_patterns", DEFAULT_STRAY_TEMP_PATTERNS),
+                    cfg.get("stray_temp_dir_patterns", DEFAULT_STRAY_TEMP_DIR_PATTERNS),
+                )
+            )
+
+        if mode == "diff":
+            changed_names = set(added_by_file.keys()) | untracked_set | set(staged)
+            changed_docs = [repo_root / d for d in cfg["doc_link_files"] if d in changed_names]
+            if changed_docs:
+                findings.extend(check_doc_links(repo_root, changed_docs))
 
         for rel, added_lines in added_by_file.items():
             if rel.endswith(".sql"):
@@ -680,24 +837,26 @@ def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = No
                             max_lines=card_max_lines,
                         )
                     )
-            if rel.endswith((".java", ".sql")):
+            if rel.endswith((".java", ".sql", ".py", ".ts", ".js")):
                 findings.extend(check_comment_lines(rel, added_lines))
                 findings.extend(check_test_hygiene(rel, added_lines))
                 findings.extend(check_numeric_precision(rel, added_lines))
+                if rel not in untracked_set:
+                    fp = repo_root / rel
+                    if fp.is_file():
+                        try:
+                            fp.read_bytes().decode("utf-8")
+                        except UnicodeDecodeError as exc:
+                            findings.append(
+                                Finding("encoding-mojibake", "ERROR", rel, 1, f"Non-UTF-8 byte sequence: {exc}")
+                            )
                 for ln_no, txt in added_lines:
                     if "\ufffd" in txt:
                         findings.append(
                             Finding("encoding-mojibake", "ERROR", rel, ln_no, "Added line contains U+FFFD replacement char.")
                         )
 
-    seen: set[tuple[str, str, str, int, str]] = set()
-    deduped: list[Finding] = []
-    for f in findings:
-        key = (f.rule, f.severity, f.file, f.line, f.message)
-        if key not in seen:
-            seen.add(key)
-            deduped.append(f)
-    return deduped
+    return _dedup_findings(findings)
 
 
 def main(argv: list[str] | None = None) -> int:

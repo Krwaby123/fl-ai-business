@@ -2,6 +2,7 @@
 """Unit tests for scripts/agent_guard.py."""
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -13,14 +14,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import agent_guard as guard
 
 
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", *args],
+        cwd=str(repo),
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+
 class AgentGuardTest(unittest.TestCase):
     def test_sql_ignores_drop_inside_comments_and_strings(self) -> None:
         sql = """
         -- 严禁含 DROP TABLE；存量库用增量脚本
+        # drop table mysql_hash_comment;
         /* drop table foo; truncate table bar; */
         create table if not exists DEMO_TABLE (
             ID bigint not null,
-            NAME varchar(64) comment 'drop table literal',
+            NAME varchar(64) comment 'it\\'s drop table literal',
             primary key (ID)
         );
         """
@@ -181,7 +193,12 @@ class AgentGuardTest(unittest.TestCase):
             "scratch-note.txt",
             "src/main/java/Demo.java.bak",
             "foo.orig",
+            ".ai-scratch/helper.py",
+            "nested/.ai-scratch/notes.md",
+            "tmp/check.py",
+            "scratch_run/out.txt",
             # Legitimate files that must NOT trigger
+            "templates/AGENTS.md",
             "templates/requirement/01-需求与设计.md",
             "src/main/java/com/example/TemplateEngine.java",
             "src/main/java/com/example/TemporalHelper.java",
@@ -197,10 +214,86 @@ class AgentGuardTest(unittest.TestCase):
                 "scratch-note.txt",
                 "src/main/java/Demo.java.bak",
                 "foo.orig",
+                ".ai-scratch/helper.py",
+                "nested/.ai-scratch/notes.md",
+                "tmp/check.py",
+                "scratch_run/out.txt",
             ],
             flagged,
         )
         self.assertTrue(all(f.rule == "stray-temp-files" and f.severity == "ERROR" for f in findings))
+
+    def test_python_comment_hygiene_ignores_double_slash_in_strings(self) -> None:
+        lines = [
+            (1, 'sample = "// 冗余字段，便于排查"'),
+            (2, "# 冗余字段，便于排查"),
+            (3, "ratio = total // 2"),
+        ]
+        findings = guard.check_comment_lines("scripts/demo.py", lines)
+        self.assertEqual(1, len(findings))
+        self.assertEqual(2, findings[0].line)
+
+    def test_explicit_files_reports_error_on_missing_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            findings = guard.run_checks(root, mode="all", explicit_files=["not/exist/01-需求与设计.md"])
+            self.assertEqual(1, len(findings))
+            self.assertEqual("input-path", findings[0].rule)
+            self.assertEqual("ERROR", findings[0].severity)
+
+    def test_invalid_json_config_reports_config_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg = root / ".agents" / "agent_guard.json"
+            cfg.parent.mkdir(parents=True)
+            cfg.write_text("{broken json", encoding="utf-8")
+            findings = guard.run_checks(root, mode="repo")
+            self.assertTrue(any(f.rule == "config" and f.severity == "ERROR" for f in findings))
+
+    def test_diff_mode_errors_on_non_git_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            findings = guard.run_checks(Path(tmp), mode="diff")
+            self.assertTrue(any(f.rule == "git-status" and f.severity == "ERROR" for f in findings))
+
+    def test_diff_mode_checks_unborn_head_staged_files_and_new_class_tests(self) -> None:
+        self.assertIsNotNone(shutil.which("git"), "git CLI is required for this test")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _git(root, "init", "-q")
+            java_file = root / "src/main/java/com/example/service/impl/OrderServiceImpl.java"
+            java_file.parent.mkdir(parents=True)
+            java_file.write_text(
+                "public class OrderServiceImpl { BigDecimal x = new BigDecimal(0.1); }\n",
+                encoding="utf-8",
+            )
+            _git(root, "add", "src/main/java/com/example/service/impl/OrderServiceImpl.java")
+
+            findings = guard.run_checks(root, mode="diff")
+            rules = {f.rule for f in findings}
+            self.assertIn("numeric-precision", rules)
+            self.assertIn("new-class-has-test", rules)
+
+    def test_diff_mode_checks_staged_new_class_and_changed_doc_links_after_commit(self) -> None:
+        self.assertIsNotNone(shutil.which("git"), "git CLI is required for this test")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _git(root, "init", "-q")
+            _git(root, "config", "user.name", "Test")
+            _git(root, "config", "user.email", "test@example.com")
+            (root / "AGENTS.md").write_text("# AGENTS\n", encoding="utf-8")
+            _git(root, "add", "AGENTS.md")
+            _git(root, "commit", "-q", "-m", "init")
+
+            (root / "AGENTS.md").write_text("See `scripts/missing.py`.\n", encoding="utf-8")
+            action = root / "src/main/java/com/example/action/SyncAction.java"
+            action.parent.mkdir(parents=True)
+            action.write_text("public class SyncAction {}\n", encoding="utf-8")
+            _git(root, "add", "src/main/java/com/example/action/SyncAction.java")
+
+            findings = guard.run_checks(root, mode="diff")
+            rules = {f.rule for f in findings}
+            self.assertIn("new-class-has-test", rules)
+            self.assertIn("doc-links", rules)
 
     def test_git_readonly_and_no_ext_diff_flags(self) -> None:
         fake_proc = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
@@ -208,9 +301,9 @@ class AgentGuardTest(unittest.TestCase):
             guard.run_checks(Path("."), mode="diff")
 
         cmds = [call.args[0] for call in mock_run.call_args_list]
-        self.assertGreaterEqual(len(cmds), 3)
+        self.assertGreaterEqual(len(cmds), 5)
         diff_cmds = [cmd for cmd in cmds if "diff" in cmd]
-        self.assertEqual(2, len(diff_cmds))
+        self.assertEqual(3, len(diff_cmds))
         for cmd in cmds:
             self.assertEqual("git", cmd[0])
             self.assertIn("--no-optional-locks", cmd)
@@ -238,6 +331,44 @@ class AgentGuardTest(unittest.TestCase):
             findings = guard.check_doc_links(root, [agents])
             self.assertEqual(1, len(findings))
             self.assertIn("hooks/doc_sync_guard.py", findings[0].message)
+
+
+class BusinessTemplateBudgetTest(unittest.TestCase):
+    """Enforce UTF-8 byte budget, key red lines, and deployed doc-links on templates/AGENTS.md."""
+
+    TEMPLATE_BUDGET_BYTES = 2048
+
+    def test_business_agents_template_budget_keywords_and_deployed_links(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        tpl_path = repo_root / "templates" / "AGENTS.md"
+        if not tpl_path.is_file():
+            self.skipTest("templates/AGENTS.md not present in deployed business repo")
+
+        text = tpl_path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        size = len(text.encode("utf-8"))
+        self.assertLessEqual(size, self.TEMPLATE_BUDGET_BYTES, f"templates/AGENTS.md grew to {size} bytes")
+
+        for required in (
+            "只读",
+            "DDL",
+            "git commit",
+            "ai-scratch",
+            ".ai-scratch/",
+            "git status --short",
+            "30秒人话契约卡",
+            "过旧文档梳理（永久不读）",
+            "safe_diff.py",
+            "multi-agent.md",
+            "scripts/agent_guard.py",
+        ):
+            self.assertIn(required, text, f"templates/AGENTS.md missing required guardrail '{required}'")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            deployed = Path(tmp)
+            (deployed / "scripts").mkdir()
+            (deployed / "scripts" / "agent_guard.py").write_text("# guard\n", encoding="utf-8")
+            (deployed / "AGENTS.md").write_text(text, encoding="utf-8")
+            self.assertEqual([], guard.check_doc_links(deployed, [deployed / "AGENTS.md"]))
 
 
 if __name__ == "__main__":

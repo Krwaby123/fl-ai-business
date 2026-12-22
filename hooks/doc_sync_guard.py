@@ -33,17 +33,19 @@ if sys.platform.startswith("win"):
 
 # Default settings (can be overridden by `.agents/doc_sync_guard.json` or env vars).
 DEFAULT_SOURCE_PREFIXES = ("src/main/", "src/")
+DEFAULT_DDL_EXTENSIONS = (".sql",)
 DEFAULT_RECENT_EDIT_WINDOW_SECONDS = 30 * 60
 DEFAULT_DOC_SYNC_GRACE_SECONDS = 90
 
 # Local-only / non-deliverable files (RL-B10) ignored by doc sync gate.
-IGNORED_PATH_PATTERNS = [
-    re.compile(r"(^|/)Application\.java$", re.IGNORECASE),
-    re.compile(r"(^|/)pom\.xml$", re.IGNORECASE),
-    re.compile(r"(^|/)bootstrap\.(yml|yaml|properties)$", re.IGNORECASE),
-    re.compile(r"(^|/)application[^/]*\.(yml|yaml|properties)$", re.IGNORECASE),
-    re.compile(r"(^|/)logback[^/]*\.xml$", re.IGNORECASE),
-]
+DEFAULT_IGNORED_PATH_PATTERN_STRS = (
+    r"(^|/)Application\.java$",
+    r"(^|/)pom\.xml$",
+    r"(^|/)bootstrap\.(yml|yaml|properties)$",
+    r"(^|/)application[^/]*\.(yml|yaml|properties)$",
+    r"(^|/)logback[^/]*\.xml$",
+)
+IGNORED_PATH_PATTERNS = [re.compile(p, re.IGNORECASE) for p in DEFAULT_IGNORED_PATH_PATTERN_STRS]
 
 
 def load_config(repo_root: Path) -> dict[str, Any]:
@@ -51,6 +53,9 @@ def load_config(repo_root: Path) -> dict[str, Any]:
     cfg: dict[str, Any] = {
         "docs_root": "",
         "source_prefixes": list(DEFAULT_SOURCE_PREFIXES),
+        "ddl_extensions": list(DEFAULT_DDL_EXTENSIONS),
+        "ignored_path_patterns": list(DEFAULT_IGNORED_PATH_PATTERN_STRS),
+        "extra_ignored_patterns": [],
         "recent_edit_window_seconds": DEFAULT_RECENT_EDIT_WINDOW_SECONDS,
         "doc_sync_grace_seconds": DEFAULT_DOC_SYNC_GRACE_SECONDS,
     }
@@ -58,10 +63,16 @@ def load_config(repo_root: Path) -> dict[str, Any]:
     if cfg_file.is_file():
         try:
             loaded = json.loads(cfg_file.read_text(encoding="utf-8"))
+        except Exception as exc:
+            print(f"[doc_sync_guard] Warning: failed to parse {cfg_file}: {exc}", file=sys.stderr)
+        else:
             if isinstance(loaded, dict):
                 cfg.update(loaded)
-        except Exception:
-            pass
+            else:
+                print(
+                    f"[doc_sync_guard] Warning: {cfg_file} root must be a JSON object; ignoring file.",
+                    file=sys.stderr,
+                )
 
     env_docs_root = os.environ.get("AI_WORKFLOW_DOCS_ROOT", "").strip()
     if env_docs_root:
@@ -69,19 +80,43 @@ def load_config(repo_root: Path) -> dict[str, Any]:
     return cfg
 
 
-def is_ignored_file(rel_path: str) -> bool:
-    norm = rel_path.replace("\\", "/")
-    return any(p.search(norm) for p in IGNORED_PATH_PATTERNS)
+def compile_ignored_patterns(cfg: dict[str, Any]) -> list[re.Pattern[str]]:
+    raw_base = cfg.get("ignored_path_patterns")
+    base_list = raw_base if isinstance(raw_base, list) else list(DEFAULT_IGNORED_PATH_PATTERN_STRS)
+    raw_extra = cfg.get("extra_ignored_patterns")
+    extra_list = raw_extra if isinstance(raw_extra, list) else []
+    compiled: list[re.Pattern[str]] = []
+    for pat in [*base_list, *extra_list]:
+        if not isinstance(pat, str) or not pat:
+            continue
+        try:
+            compiled.append(re.compile(pat, re.IGNORECASE))
+        except re.error as exc:
+            print(f"[doc_sync_guard] Warning: invalid ignored regex '{pat}': {exc}", file=sys.stderr)
+    return compiled
 
 
-def is_business_source(rel_path: str, source_prefixes: tuple[str, ...] | list[str]) -> bool:
+def is_ignored_file(rel_path: str, ignored_patterns: list[re.Pattern[str]] | None = None) -> bool:
     norm = rel_path.replace("\\", "/")
-    if not any(norm.startswith(prefix) for prefix in source_prefixes):
+    patterns = IGNORED_PATH_PATTERNS if ignored_patterns is None else ignored_patterns
+    return any(p.search(norm) for p in patterns)
+
+
+def is_business_source(
+    rel_path: str,
+    source_prefixes: tuple[str, ...] | list[str],
+    ignored_patterns: list[re.Pattern[str]] | None = None,
+    ddl_extensions: tuple[str, ...] | list[str] = DEFAULT_DDL_EXTENSIONS,
+) -> bool:
+    norm = rel_path.replace("\\", "/")
+    if norm.startswith("src/test/") or ".ai-scratch" in Path(norm).parts:
         return False
-    # Exclude unit tests under src/test/ even when `src/` is enabled.
-    if norm.startswith("src/test/"):
+    if is_ignored_file(norm, ignored_patterns):
         return False
-    return not is_ignored_file(norm)
+    if any(norm.startswith(prefix) for prefix in source_prefixes):
+        return True
+    lower_norm = norm.lower()
+    return any(isinstance(ext, str) and ext and lower_norm.endswith(ext.lower()) for ext in ddl_extensions)
 
 
 def extract_search_tokens(rel_path: str) -> list[str]:
@@ -133,10 +168,11 @@ def match_requirement_dynamic(rel_path: str, req_index: dict[str, str]) -> str |
 
 
 def find_repo_root(cwd_hint: str | None) -> Path:
+    script_path = Path(__file__).resolve()
     candidates = []
     if cwd_hint:
         candidates.append(Path(cwd_hint))
-    candidates.append(Path(__file__).resolve().parents[2])
+    candidates.append(script_path.parent)
     for cand in candidates:
         cur = cand.resolve()
         while True:
@@ -145,7 +181,7 @@ def find_repo_root(cwd_hint: str | None) -> Path:
             if cur == cur.parent:
                 break
             cur = cur.parent
-    return Path(__file__).resolve().parents[2]
+    return script_path.parents[2] if len(script_path.parents) > 2 else script_path.parent
 
 
 def get_dirty_business_files(
@@ -153,6 +189,8 @@ def get_dirty_business_files(
     now_ts: float,
     source_prefixes: list[str] | tuple[str, ...],
     recent_window_seconds: int,
+    ignored_patterns: list[re.Pattern[str]] | None = None,
+    ddl_extensions: list[str] | tuple[str, ...] = DEFAULT_DDL_EXTENSIONS,
 ) -> list[tuple[str, float]]:
     try:
         proc = subprocess.run(
@@ -189,7 +227,7 @@ def get_dirty_business_files(
         if " -> " in path_part:
             path_part = path_part.split(" -> ", 1)[1].strip()
         path_part = path_part.strip('"')
-        if not is_business_source(path_part, source_prefixes):
+        if not is_business_source(path_part, source_prefixes, ignored_patterns, ddl_extensions):
             continue
         full_path = repo_root / path_part
         if not full_path.is_file():
@@ -234,12 +272,22 @@ def evaluate(
         return {"decision": "allow"}
 
     source_prefixes = cfg.get("source_prefixes") or list(DEFAULT_SOURCE_PREFIXES)
+    raw_ddl_exts = cfg.get("ddl_extensions")
+    ddl_extensions = raw_ddl_exts if isinstance(raw_ddl_exts, list) else list(DEFAULT_DDL_EXTENSIONS)
+    ignored_patterns = compile_ignored_patterns(cfg)
     recent_window = int(cfg.get("recent_edit_window_seconds", DEFAULT_RECENT_EDIT_WINDOW_SECONDS))
     grace_seconds = int(cfg.get("doc_sync_grace_seconds", DEFAULT_DOC_SYNC_GRACE_SECONDS))
 
     now = time.time() if now_ts is None else now_ts
     dirty = (
-        get_dirty_business_files(repo_root, now, source_prefixes, recent_window)
+        get_dirty_business_files(
+            repo_root,
+            now,
+            source_prefixes,
+            recent_window,
+            ignored_patterns=ignored_patterns,
+            ddl_extensions=ddl_extensions,
+        )
         if dirty_override is None
         else dirty_override
     )

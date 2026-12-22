@@ -2,6 +2,8 @@
 """Unit tests for hooks/doc_sync_guard.py."""
 from __future__ import annotations
 
+import io
+import json
 import os
 import shutil
 import subprocess
@@ -9,6 +11,7 @@ import sys
 import tempfile
 import time
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
@@ -126,6 +129,84 @@ class DocSyncGuardTest(unittest.TestCase):
                     {"decision": "allow"},
                     hook.evaluate({"terminationReason": "NO_TOOL_CALL"}, repo_root),
                 )
+
+    def test_root_sql_ddl_triggers_continue_and_excludes_test_and_scratch_sql(self) -> None:
+        self.assertIsNotNone(shutil.which("git"), "git CLI is required for this test")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo_root = base / "repo"
+            docs_root = base / "docs"
+            repo_root.mkdir()
+            _init_temp_git_repo(repo_root)
+
+            now = time.time()
+            _create_docs_root(docs_root, doc_mtime=now - 600)
+
+            test_sql = repo_root / "src" / "test" / "resources" / "fixture.sql"
+            test_sql.parent.mkdir(parents=True, exist_ok=True)
+            test_sql.write_text("select 1;\n", encoding="utf-8")
+            os.utime(test_sql, (now, now))
+
+            scratch_sql = repo_root / ".ai-scratch" / "probe.sql"
+            scratch_sql.parent.mkdir(parents=True, exist_ok=True)
+            scratch_sql.write_text("select 1;\n", encoding="utf-8")
+            os.utime(scratch_sql, (now, now))
+
+            self.assertEqual(
+                {"decision": "allow"},
+                hook.evaluate({"terminationReason": "NO_TOOL_CALL"}, repo_root, now_ts=now, docs_root=docs_root),
+            )
+
+            ddl_file = repo_root / "sql" / "01_create_order.sql"
+            ddl_file.parent.mkdir(parents=True, exist_ok=True)
+            ddl_file.write_text("create table if not exists T_ORDER (id bigint primary key);\n", encoding="utf-8")
+            os.utime(ddl_file, (now, now))
+
+            result = hook.evaluate({"terminationReason": "NO_TOOL_CALL"}, repo_root, now_ts=now, docs_root=docs_root)
+            self.assertEqual("continue", result["decision"])
+            self.assertIn("sql/01_create_order.sql", result["reason"])
+
+    def test_extra_ignored_patterns_and_invalid_json_config_fail_open_with_warning(self) -> None:
+        self.assertIsNotNone(shutil.which("git"), "git CLI is required for this test")
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo_root = base / "repo"
+            docs_root = base / "docs"
+            repo_root.mkdir()
+            _init_temp_git_repo(repo_root)
+
+            now = time.time()
+            _create_docs_root(docs_root, doc_mtime=now - 600)
+
+            cfg_file = repo_root / ".agents" / "doc_sync_guard.json"
+            cfg_file.parent.mkdir(parents=True, exist_ok=True)
+            cfg_file.write_text(
+                json.dumps(
+                    {
+                        "docs_root": str(docs_root),
+                        "extra_ignored_patterns": [r"(^|/)settings_local\.py$"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            local_cfg = repo_root / "src" / "settings_local.py"
+            local_cfg.parent.mkdir(parents=True, exist_ok=True)
+            local_cfg.write_text("DEBUG = True\n", encoding="utf-8")
+            os.utime(local_cfg, (now, now))
+
+            clean_env = {k: v for k, v in os.environ.items() if k != "AI_WORKFLOW_DOCS_ROOT"}
+            with mock.patch.object(hook.os, "environ", clean_env):
+                self.assertEqual(
+                    {"decision": "allow"},
+                    hook.evaluate({"terminationReason": "NO_TOOL_CALL"}, repo_root, now_ts=now),
+                )
+
+                cfg_file.write_text("{invalid json", encoding="utf-8")
+                err_buf = io.StringIO()
+                with redirect_stderr(err_buf):
+                    res = hook.evaluate({"terminationReason": "NO_TOOL_CALL"}, repo_root, now_ts=now)
+                self.assertEqual({"decision": "allow"}, res)
+                self.assertIn("Warning:", err_buf.getvalue())
 
 
 if __name__ == "__main__":

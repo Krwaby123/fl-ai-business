@@ -4,6 +4,33 @@
 
 ---
 
+## [v2.10] - 2026-12-22
+
+### 架构对齐通用仓 + 规则瘦身 + `agent_guard.py` / `doc_sync_guard.py` 盲区加固
+
+#### 动机
+姐妹仓 `fl-ai-universal` 近期陆续完成了根 `AGENTS.md` 与 `templates/AGENTS.md` 分离、字节预算单测、临时文件 `ai-scratch`/`.ai-scratch/` 规范、`AI_SETUP.md` 与无损 `--update`、以及 `multi-agent.md` / `handoff.py` 精简；企业仓需同步这些工程成果，同时修复实查发现的 `agent_guard.py` 与 `doc_sync_guard.py` 多项静默漏检/假绿盲区。
+
+#### 变更清单
+- **拆分本仓自用与业务分发模板（`AGENTS.md`、新增 `templates/AGENTS.md`）**：
+  - 根目录 `AGENTS.md` 改为 `fl-ai-business` 自身维护规则（1.1 KB），明确全量测试与模板检查纪律；
+  - 业务项目分发模板迁至 `templates/AGENTS.md`，对齐通用仓补齐临时文件 `ai-scratch`/`.ai-scratch/`、`git status --short`、不可逆/共享线上配置确认、`--stat` 与禁裸跑全量 `git diff`、按需读 `multi-agent.md`，并移除无脚本/无模板兜底的“考我两题”与速记卡话术，体积从 **3,249 B 压至 1,999 B（-38.5%）**；
+  - `scripts/test_agent_guard.py` 新增 `BusinessTemplateBudgetTest`（卡 2,048 B 字节预算、必含红线关键字与模拟部署态 `doc-links` 零死链；在部署到业务仓不含 `templates/AGENTS.md` 时自动跳过）。
+- **新增轻量 AI 接入与无损升级手册（`AI_SETUP.md`、`README.md`、`common/需求开发通用流程.md`）**：
+  - 新增 `AI_SETUP.md` 并于 `README.md` 顶部提供 AI 直通入口（干净 `git pull --ff-only`、只读盘点、先确认再增量合并、绝对不覆写项目定制与业务文档）；
+  - 对齐通用仓最新特性与术语（`--update` 指纹更新、`[GLOBAL-OVERLAP]`、主写方/复审方、`<docs-root>` 正式文档域与 `<handoff-dir>` 仓外交接域隔离），修正 `README.md` 引用不存在的 `v3.0` 方向描述。
+- **`scripts/agent_guard.py` 5 项盲区修复与单测扩充（15 → 22 项）**：
+  - `stray-temp-files` 新增目录段检测，拦截 `.ai-scratch/` 及 `tmp/`、`temp/`、`scratch*/` 内残留文件（支持 `stray_temp_dir_patterns` 配置）；
+  - `--files` 遇到不存在路径改为直接报 `input-path` ERROR（不依赖 Git 仓，消灭静默假绿并删掉流程与脚本文档中的补丁提醒）；
+  - `run_git_checked` 不再静默吞错：兼容无首提交新仓（unborn `HEAD`），非 Git 或损坏 `.git` 仓在 `--mode diff`/`--mode all` 下报 `git-status` ERROR；
+  - `--mode diff` 补齐已暂存新业务类的 `new-class-has-test` 校验、改动根文档时的 `doc-links` 校验与 `.py`/`.ts`/`.js` 扩展；修复 `.py` 字符串内 `//` 误报 `comment-hygiene`；
+  - `.agents/agent_guard.json` 损坏时直接报 `config` ERROR；SQL 剥离器补齐 MySQL `\'` 转义与 `#` 行注释；清理 `known_roots` 残留旧目录。
+- **`hooks/doc_sync_guard.py` 实用盲区加固（`hooks/README.md`、单测 4 → 6 项）**：
+  - 默认覆盖仓库根目录与子目录 `.sql` DDL 改动（`ddl_extensions`，自动排除 `src/test/` 与 `.ai-scratch/`）；
+  - 支持通过 `.agents/doc_sync_guard.json` 配置 `extra_ignored_patterns` / `ignored_path_patterns` 适配非 Java 业务仓；坏 JSON 配置输出诊断警告至 `stderr` 并保持 fail-open；加固 `find_repo_root` 向上寻根逻辑。
+
+---
+
 ## [v2.9] - 2026-12-14
 
 ### 架构解耦：移除业务仓独立 `multi-agent/` 重复副本，多模型主规范统一归 `fl-ai-universal` 单点维护
