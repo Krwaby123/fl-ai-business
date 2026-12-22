@@ -1,29 +1,34 @@
 # fl-ai-business
 
-> **让 AI 帮你接入或无损升级**：首次接入把本仓地址发给任意 AI，说「拉取/看下 `fl-ai-business`，帮我接入当前业务项目」；已有业务项目更新时说「拉取最新版 `fl-ai-business`，按差异帮我安全升级」，AI 会保留你的项目定制条款与业务文档。
-> **给执行接入或升级的 AI**：收到拉取、接入或升级 `fl-ai-business` 请求时，必须先读取 [AI_SETUP.md](AI_SETUP.md)，严格按安全拉取、只读盘点与保护定制红线执行；普通开发与评审无需加载。
+给企业后端、数据库和多需求发版用的 AI 协作流程。**照常打开代码仓，项目规则放在独立文档库，静态守卫从工具仓运行。新接入不在代码仓里放任何文件。**
 
-**企业级后端、数据库与多需求长周期业务研发的 AI 协作工作流体系。**
+## 第一次使用
 
-目标不是让 AI 写得更快，而是在强约束生产研发中做到：**不失忆、不跑偏、不造假、不漏同步文档、不爆上下文、不把生产炸了。**
+把这句话发给能访问本地文件的 AI。
 
-> **双仓怎么选**
-> - **通用底座 / 非业务项目**：使用姐妹仓 **`fl-ai-universal`** —— 含 6 条通用模板 `fl-ai-universal/templates/AGENTS.md`、多模型评审与交接主规范 `multi-agent.md`、支持 `--global` / `--remove-global` 与指纹无损一键 `--update`（`--expect-plan` 锁内验签）的 `setup_project.py`（配 `AI_SETUP.md`）、12 KB 只读预算守卫 `safe_diff.py`、仓外交接守卫 `handoff.py` 与可选跨客户端裸 `git diff` 硬拦截 Hook `guard_diff_hook.py`。
-> - **企业后端 / 数据库 / 多需求发版**：使用本仓 **`fl-ai-business`** —— 仅项目级叠加业务根模板 [templates/AGENTS.md](templates/AGENTS.md)、需求四件套、热冷台账、`Stop` 文档复核提醒、发版规范与静态守卫 [scripts/agent_guard.py](scripts/agent_guard.py)。
+> 请拉取 https://github.com/Krwaby123/fl-ai-business，先读 AI_SETUP.md，再帮我接入当前业务项目。
 
----
+AI 会确认文档放在哪里，准备工具和项目规则。缺少 [fl-ai-universal](https://github.com/Krwaby123/fl-ai-universal) 时会先说明再下载，用它查看代码差异和做多模型协作，无需全局安装。
 
-## 给 AI 的按需导航
+- **愿意让 AI 记住项目**，先看它展示的文件位置和入口原文。同意后只在个人 AI 规则中加一句。以后在代码仓直接提需求，首次回复应说明已读项目规则。没看到这句就补发入口。
+- **不改个人配置**，保存 AI 给你的那句话，每次开工发给它。团队共用一份 `<docs-root>/AGENTS.md`，每个人用自己的路径。
+- **只想先试用**，文档库只需这一份规则。要管理需求时再加 `common/`、需求记录和发布批次。收尾核对设计、变更记录和台账，默认不装 Stop 提醒。
 
-读完本 `README.md` 即可开工。**严禁一次性通读本仓其余 `.md` 文件**；优先直接调用脚本，冷区文档只在命中对应场景时按需点读。macOS / Linux 若无 `python` 命令，自动改用 `python3`。
+仓外读取可能需要授权。对 Claude Code 的命令建议只允许本次，避免持久授权在代码仓落文件。换电脑、删除入口或升级见 [接入手册](AI_SETUP.md)。**老项目可沿用仓内规则、守卫、白名单和 Hook，不自动迁移。**
 
-| 当前业务场景 | 直接动作或点读文档 | 省 Token 与防坑要点 |
-| :--- | :--- | :--- |
-| **省上下文看改动 / 跨模型复审** | `python -X utf8 "<fl-ai-universal>/scripts/safe_diff.py" --repo .` | 不碰暂存区、UTF-8 硬封顶 12 KB、只看范围加 `--stat`；可选 `guard_diff_hook.py` 见 `fl-ai-universal/scripts/README.md` |
-| **改完代码或文档做静态自检** | `python -B -X utf8 scripts/agent_guard.py --mode diff` | 检查本地改动。已提交的发布批次和外置文件需单独核查，见 [守卫说明](scripts/README.md) |
-| **接入企业业务仓行为宪法** | 复制 [templates/AGENTS.md](templates/AGENTS.md) 到目标业务仓根目录 | 2 KB 内极简业务模板，含只读查库、临时文件边界、契约卡与热冷文档入口；切勿复制本仓根目录自用 [AGENTS.md](AGENTS.md) |
-| **复杂需求开启多模型联调** | 通用主规范见 `fl-ai-universal/multi-agent.md`，业务补充见 [common/需求开发通用流程.md](common/需求开发通用流程.md) 第五章 | 主流程与 `handoff.py` 归通用仓单点维护；业务仓仅叠加查库脱敏、文档域隔离与兄弟单测等 4 条增量 |
-| **建需求库 / 交测自检 / 备发版** | 按需点读 [common/需求开发通用流程.md](common/需求开发通用流程.md)、[common/代码自检与上线前核查清单.md](common/代码自检与上线前核查清单.md)、[release/上线前发布批次规范.md](release/上线前发布批次规范.md) | 暂定实现、收到上线消息时查通用流程第二节 |
+> 执行接入或升级的 AI 必须先读 [AI_SETUP.md](AI_SETUP.md)。普通开发按项目规则开工，仅按需查下表。
+
+## 日常开发
+
+`<fl-ai-business>` 和 `<fl-ai-universal>` 分别代表两个工具仓的本机目录。以下命令在**本次代码工作树根目录**执行。若从别处运行，`--repo` 填实际工作树根目录，不能填子目录或照抄入口中的主仓路径。macOS / Linux 无 `python` 时用 `python3`。
+
+| 场景 | 操作 |
+| --- | --- |
+| 看改动 | `python -X utf8 "<fl-ai-universal>/scripts/safe_diff.py" --repo .`，只看范围加 `--stat` |
+| 改完自检 | `python -B -X utf8 "<fl-ai-business>/scripts/agent_guard.py" --repo . --mode diff`，有定制按 [守卫说明](scripts/README.md) 加 `--config`。在同一工作树按项目规则跑离线单测 |
+| 新建需求与交测 | 从 `templates/requirement/` 建需求目录，按 [通用流程](common/需求开发通用流程.md) 更新文档，单独检查外置 01，交测前过 [核查清单](common/代码自检与上线前核查清单.md) |
+| 多模型联调 | `<fl-ai-universal>/multi-agent.md` 和通用流程第五章 |
+| 备发版 | 按 [发布规范](release/上线前发布批次规范.md) 核对生产到发包版本的净变化，单独检查最终交付 SQL |
 
 ---
 
@@ -37,7 +42,7 @@
 | :--- | :--- |
 | **1. 上下文爆炸与口径漂移** | **热冷分离 + 单点真相**：`需求台账.md` 唯一管进度与基线，`01-需求与设计.md` 原地覆盖，过程与历史沉入冷区按需读 |
 | **2. 纯文档规矩拦不住违规** | [静态守卫](scripts/README.md) 检查 SQL、注释、受保护文件、编码、单测、死链、契约卡和杂文件，并区分错误与人工复核提醒 |
-| **3. 改完代码漏同步文档** | 可选的 [Antigravity Stop 钩子](hooks/README.md) 根据近期源码或 SQL 变化提醒核实文档归属，只更新变化的事实 |
+| **3. 改完代码漏同步文档** | 收尾逐项核实文档归属，只更新变化的事实。旧项目可沿用 [Antigravity Stop 钩子](hooks/README.md) |
 | **4. 顺风局盲区与隐蔽 Bug** | **对抗式自检门禁**：交测与发版前强制逐条过筛 [common/代码自检与上线前核查清单.md](common/代码自检与上线前核查清单.md) |
 | **5. 单模型盲点与多模型扯皮** | **通用 `multi-agent.md` + `handoff.py` + 业务补充**：通用仓单点管四条评审原则、开工门禁与仓外交接，本仓仅叠加查库脱敏、文档域隔离与兄弟单测增量 |
 | **6. 上线前文档杂乱难核对** | **扁平发布批次**：按 [release/上线前发布批次规范.md](release/上线前发布批次规范.md) 先过《上线前确认单》再生成固定结构发布包 |
@@ -64,52 +69,22 @@ fl-ai-business/
 │   └── test_doc_sync_guard.py                 # doc_sync_guard.py 单元测试
 ├── common/                                    # 公共底座规范与模板（复制到 <docs-root>/common/）
 ├── templates/
-│   ├── AGENTS.md                              # 分发模板：放入业务仓根目录的 2 KB 极简宪法
+│   ├── AGENTS.md                              # 分发模板：放入文档库根目录的项目规则（≤ 2 KB）
 │   └── requirement/                           # 单需求四件套模板（01～04 + materials/原始需求与原话.md）
 └── release/上线前发布批次规范.md              # 生产发布批次基石规范
 ```
 
 ```text
-[0. 建底座]  文档库放 common/；业务仓放 templates/AGENTS.md + scripts/agent_guard.py + .agents/hooks/doc_sync_guard.py
+[0. 建底座]  文档库放 AGENTS.md，完整项目再加 common/、需求记录/ 和发布批次/
      ▼
 [1. 接需求]  复制 templates/requirement/ 新建 <日期>-<简称>/，原话锁进 materials/原始需求与原话.md
      ▼
 [2. 设与审]  写 01 顶部 30 秒契约卡；复杂需求按 fl-ai-universal/multi-agent.md + 业务补充跑主写方 ↔ 复审方评审
      ▼
-[3. 编与测]  编码落地 → agent_guard.py --mode diff + 离线单测 → 独立复审 → 对抗自检（可选 Stop 钩子提醒复核文档）
+[3. 编与测]  编码落地 → 工具仓守卫检查本地改动 + 项目离线单测 → 独立复审 → 对抗自检 → 核对文档
      ▼
 [4. 备上线]  按 上线前发布批次规范.md 先出《上线前确认单》→ 人工确认后生成扁平发布包 → 上线后封存回写台账
 ```
-
----
-
-## 5 分钟在新项目落地
-
-也可直接让 AI 按 [AI_SETUP.md](AI_SETUP.md) 自动接入或安全升级。
-
-### 第 1 步 · 建独立文档库（避免过程文档污染代码 Git）
-- 复制 `common/` 到 `<docs-root>/common/`，将 `*.template.md` 去掉 `.template` 后按项目填充；
-- 复制 `release/上线前发布批次规范.md` 到 `<docs-root>/发布批次/`（多模型主规范直接复用 `fl-ai-universal/multi-agent.md`，无需在文档库维护副本）；
-- 新建 `<docs-root>/需求记录/` 与 `<docs-root>/过旧文档梳理（永久不读）/`，每次接新需求复制 `templates/requirement/`。
-
-### 第 2 步 · 业务代码仓放入宪法、守卫与钩子
-- 复制 [templates/AGENTS.md](templates/AGENTS.md) 到业务仓根目录为 `AGENTS.md`（勿复制本仓根目录自用版），替换 `<docs-root>`、`<fl-ai-universal>` 与离线单测命令；若客户端不原生读 `AGENTS.md`，加一行薄引用指向 `AGENTS.md`；
-- 复制 `scripts/agent_guard.py` 与 `scripts/test_agent_guard.py` 到业务仓 `scripts/`；存量项目按 [scripts/README.md](scripts/README.md) 配置 `<your-repo>/.agents/agent_guard.json` 基线白名单；
-- 若使用 Antigravity，按 [hooks/README.md](hooks/README.md) 配置 `<your-repo>/.agents/hooks.json` 与 `<your-repo>/.agents/hooks/doc_sync_guard.py`。
-
-### 第 3 步 · 日常节奏与必跑命令
-- 按项目 `AGENTS.md` 定位需求。改完运行守卫与单测（macOS / Linux 无 `python` 时用 `python3`）。
-
-```bash
-python -B -X utf8 scripts/agent_guard.py --mode diff
-python -B -X utf8 -m unittest discover -s scripts -p "test_*.py" -v
-```
-
-> 维护 `fl-ai-business` 本仓时，再额外执行 `python -B -X utf8 -m unittest discover -s hooks -p "test_*.py" -v` 与 `python -B -X utf8 scripts/agent_guard.py --mode all`。
-
-### 与 `fl-ai-universal` 配合及老项目安全升级
-- **双仓分工不重复**：已安装 `fl-ai-universal --global` 的用户，业务项目直接使用本仓 [templates/AGENTS.md](templates/AGENTS.md)（通用全局规则已约定“项目规则优先”），**切勿对已有业务版 `AGENTS.md` 再跑 `fl-ai-universal/scripts/setup_project.py --target` 重复追加通用底线**（通用仓项目模式已输出 `[GLOBAL-OVERLAP]` 提示，且其 `--update` 指纹更新不会覆写未托管的业务版 `AGENTS.md`）。
-- **老项目安全升级与卸载**：已有业务项目按 [AI_SETUP.md](AI_SETUP.md) 增量合并升级，保留项目定制条款与业务文档；企业规则**仅项目级生效、不做全局安装**；`fl-ai-universal` 的 `setup_project.py --remove-global` **不会清理手工注册的 Hook**（卸载前请分别按 [hooks/README.md](hooks/README.md) 与 `fl-ai-universal/scripts/README.md` 解绑）。
 
 ---
 

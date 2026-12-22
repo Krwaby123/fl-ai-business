@@ -1,7 +1,7 @@
 # 企业业务代码静态守卫脚本（Rules-as-Code）
 
 > 核心原则：**凡是能用脚本、linter、类型或单测自动检查出的规矩，就不要写成大段自然语言堆在 `AGENTS.md` 或 skills 里靠 AI 自觉。**
-> **跨仓只读看改动 / 防万行大文件爆上下文与裸 `git diff` 拦截**：已独立维护于全领域通用姐妹仓 `fl-ai-universal`（直接运行 `python -X utf8 "<fl-ai-universal>/scripts/safe_diff.py" --repo .`，严格只读不碰暂存区、UTF-8 字节硬封顶 12 KB、非 Git 自动降级，无需在业务仓维护重复副本）。如需查看 `safe_diff.py` 已知只读边界（含仅看暂存区用 `git diff --cached --stat`）或挂载可选跨客户端 `guard_diff_hook.py` 硬拦截 Hook，详见 `fl-ai-universal/scripts/README.md`。
+> **跨仓只读看改动 / 防万行大文件爆上下文与裸 `git diff` 拦截**：已独立维护于全领域通用姐妹仓 `fl-ai-universal`（在本次代码工作树根目录运行 `python -X utf8 "<fl-ai-universal>/scripts/safe_diff.py" --repo .`，严格只读不碰暂存区、UTF-8 字节硬封顶 12 KB、非 Git 自动降级，无需在业务仓维护重复副本）。如需查看 `safe_diff.py` 已知只读边界（含仅看暂存区用 `git diff --cached --stat`）或挂载可选跨客户端 `guard_diff_hook.py` 硬拦截 Hook，详见 `fl-ai-universal/scripts/README.md`。
 
 ## `agent_guard.py` 检查范围
 
@@ -25,27 +25,28 @@
 
 ## 使用方式
 
-`--mode diff` 检查相对 HEAD 的本地改动和未跟踪文件，不复查已经提交的批次。`--files` 读取指定磁盘文件的全文，至少传一个实际文件路径，不检查 Git 暂存区或新增类的配套测试。外置设计文档和发布 SQL 需显式传入。
+新项目直接调用工具仓的脚本。用 `git rev-parse --show-toplevel` 在目标代码目录确认本次实际工作树根目录。守卫和 `safe_diff.py` 的 `--repo` 都填这个根目录。填子目录会漏报，照抄个人入口中的主仓路径可能查错工作树。以下示例先切到该根目录，项目离线单测也在这里按项目规则执行。
 
 ```bash
-# 1. 仅校验当前改动与新增文件（日常编码 / 提交前推荐）
-python -B -X utf8 scripts/agent_guard.py --mode diff
+# 日常编码。检查相对 HEAD 的本地改动和未跟踪文件，不复查已提交的批次
+python -B -X utf8 "<fl-ai-business>/scripts/agent_guard.py" --repo . --mode diff
 
-# 2. 全仓基线扫描 + 文档死链校验（支持 CI / JSON 输出）
-python -B -X utf8 scripts/agent_guard.py --mode all --json
+# 全仓基线扫描、文档死链及本地改动
+python -B -X utf8 "<fl-ai-business>/scripts/agent_guard.py" --repo . --mode all --json
 
-# 3. 对指定文件严格校验（亦可用于校验独立文档库 <docs-root> 下的 01-需求与设计.md；
-#    不依赖当前目录是 Git 仓，路径不存在时直接报 input-path ERROR）
-python -B -X utf8 scripts/agent_guard.py --files db/new_table.sql src/main/java/Demo.java
-python -B -X utf8 scripts/agent_guard.py --files "<docs-root>/需求记录/<目录>/01-需求与设计.md"
-
-# 4. 运行守卫脚本自身的单元测试
-python -B -X utf8 -m unittest discover -s scripts -p "test_*.py" -v
+# 分别严格检查外置设计文档和最终交付 SQL
+python -B -X utf8 "<fl-ai-business>/scripts/agent_guard.py" --repo . --files "<docs-root>/需求记录/<目录>/01-需求与设计.md"
+python -B -X utf8 "<fl-ai-business>/scripts/agent_guard.py" --repo . --files "<最终交付的 SQL 文件绝对路径>"
 ```
 
-## 存量项目渐进接入（基线棘轮）
+`--files` 至少传一个实际文件，按磁盘全文检查，相对路径以 `--repo` 为准。它不检查暂存区或新增类的配套测试，不能代替 `--mode diff`。守卫自身的单测从工具仓运行，不能代替业务单测。
 
-老项目若已有历史遗留 SQL 或乱码文件，可在业务仓库 `.agents/agent_guard.json` 中登记存量白名单（历史项降为 `WARN`，**任何新增/修改仍按 `ERROR` 严格拦截**）：
+## 配置与存量白名单
+
+- 新项目无需配置即可使用。需要调整禁提文件、配套单测目录或临时文件等规则时，在文档库创建 `common/agent_guard.json`。上述**每条守卫命令**均加 `--config "<docs-root>/common/agent_guard.json"`，建议填绝对路径。相对配置路径按命令启动目录解析。
+- 显式指定后只用该文件覆盖内置默认值，不读取或合并仓内配置。文件缺失、不可读、JSON 损坏或根节点不是对象均报 `config` 错误并返回非零，`--files` 也一样。
+- 不传 `--config` 仍读取 `<工作树根>/.agents/agent_guard.json`，没有时使用内置默认值。旧项目仍可在工作树根目录运行原有 `python -B -X utf8 scripts/agent_guard.py --mode diff`，保留仓内配置和白名单。
+- 以下四个历史白名单仅在全仓基线扫描时将相应历史问题降为 `WARN`。本地改动检查和 `--files` 不享受豁免。路径按代码仓根目录填写。
 
 ```json
 {

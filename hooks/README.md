@@ -1,6 +1,6 @@
 # 文档同步提醒（Antigravity Stop Hook）
 
-> 解决 AI 改完业务源码后“顺手忘了更新需求文档与需求台账”的老大难问题。
+> **新项目默认不装。** 下文是旧版仓内布局，会向代码仓写入文件，不属于零侵入接入步骤。已安装的项目保留原 Hook、配置和路径。无论是否安装，收尾都要核对 01、04 和需求台账。
 > **支持协议范围**：当前脚本与 `hooks.json` 仅适配 **Antigravity `Stop` Hook 协议**（依赖 `continuationActive`、`terminationReason` 与 `{"decision": "continue"}` 协议），**不直接通用 Claude Code / OpenAI Codex CLI / Gemini CLI**。
 
 ## 工作原理
@@ -16,7 +16,7 @@
 
 ---
 
-## 快速接入（2 步）
+## 旧版仓内布局（仅供维护已有 Hook 时核对）
 
 ### 第 1 步：复制文件到业务代码仓库 `.agents/`
 ```text

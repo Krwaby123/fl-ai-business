@@ -2,6 +2,8 @@
 """Unit tests for scripts/agent_guard.py."""
 from __future__ import annotations
 
+import io
+import json
 import re
 import shutil
 import subprocess
@@ -304,6 +306,57 @@ class AgentGuardTest(unittest.TestCase):
             findings = guard.run_checks(root, mode="repo")
             self.assertTrue(any(f.rule == "config" and f.severity == "ERROR" for f in findings))
 
+    def test_config_replaces_repo_settings_and_omission_preserves_them(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "code"
+            local = root / ".agents/agent_guard.json"
+            local.parent.mkdir(parents=True)
+            (root / "old.sql").write_text("DROP TABLE old;", encoding="utf-8")
+            external = Path(tmp) / "团队 配置.json"
+            self.assertEqual(["ERROR"], [f.severity for f in guard.run_checks(root, "repo")])
+            local.write_text('{"legacy_sql_drop_allowlist": ["old.sql"]}', encoding="utf-8")
+            self.assertEqual(["WARN"], [f.severity for f in guard.run_checks(root, "repo")])
+            external.write_text("{}", encoding="utf-8")
+            findings = guard.run_checks(root, "repo", config_path=external)
+            self.assertEqual([("sql-ddl", "ERROR")], [(f.rule, f.severity) for f in findings])
+            local.write_text("{broken", encoding="utf-8")
+            external.write_text('{"legacy_sql_drop_allowlist": ["old.sql"]}', encoding="utf-8")
+            findings = guard.run_checks(root, "repo", config_path=external)
+            self.assertEqual([("sql-ddl", "WARN")], [(f.rule, f.severity) for f in findings])
+
+    def test_config_applies_to_explicit_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "code"
+            root.mkdir()
+            doc = Path(tmp) / "01-需求与设计.md"
+            doc.write_text("## 30秒人话契约卡\n目标\n范围\n", encoding="utf-8")
+            cfg = Path(tmp) / "agent_guard.json"
+            cfg.write_text('{"contract_card_max_lines": 1}', encoding="utf-8")
+            self.assertEqual([], guard.run_checks(root, "diff", [str(doc)]))
+            findings = guard.run_checks(root, "diff", [str(doc)], config_path=cfg)
+            self.assertEqual([("contract-card", "ERROR")], [(f.rule, f.severity) for f in findings])
+
+    def test_cli_invalid_explicit_config_never_falls_back_even_with_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "code"
+            local = root / ".agents/agent_guard.json"
+            local.parent.mkdir(parents=True)
+            local.write_text("{}", encoding="utf-8")
+            (root / "ok.sql").write_text("SELECT 1;", encoding="utf-8")
+            cfg = Path(tmp) / "agent_guard.json"
+            for content in (None, "{broken", "[]", "null"):
+                if content is not None:
+                    cfg.write_text(content, encoding="utf-8")
+                for args in (["--mode", "repo"], ["--files", "ok.sql"]):
+                    with self.subTest(content=content, args=args), mock.patch("sys.stdout", io.StringIO()) as out:
+                        rc = guard.main(["--repo", str(root), "--config", str(cfg), "--json", *args])
+                        self.assertEqual(1, rc)
+                        findings = json.loads(out.getvalue())["findings"]
+                        self.assertEqual(
+                            [("config", "ERROR", cfg.as_posix())],
+                            [(f["rule"], f["severity"], f["file"]) for f in findings],
+                        )
+
     def test_diff_mode_errors_on_non_git_directory(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             findings = guard.run_checks(Path(tmp), mode="diff")
@@ -392,6 +445,12 @@ class BusinessTemplateBudgetTest(unittest.TestCase):
 
     TEMPLATE_BUDGET_BYTES = 2048
 
+    @staticmethod
+    def _deploy_common(source: Path, common: Path) -> None:
+        common.mkdir(parents=True)
+        for item in (source / "common").glob("*.md"):
+            shutil.copyfile(item, common / item.name.replace(".template.md", ".md"))
+
     def test_docs_after_template_rename_and_release_copy(self) -> None:
         source = Path(__file__).resolve().parents[1]
         if not (source / "templates/AGENTS.md").is_file():
@@ -399,9 +458,7 @@ class BusinessTemplateBudgetTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             docs = Path(tmp) / "docs"
             common = docs / "common"
-            common.mkdir(parents=True)
-            for item in (source / "common").glob("*.md"):
-                shutil.copyfile(item, common / item.name.replace(".template.md", ".md"))
+            self._deploy_common(source, common)
             release = docs / "发布批次" / "上线前发布批次规范.md"
             release.parent.mkdir()
             shutil.copyfile(source / "release" / release.name, release)
@@ -444,11 +501,25 @@ class BusinessTemplateBudgetTest(unittest.TestCase):
             self.assertIn(required, text, f"templates/AGENTS.md missing required guardrail '{required}'")
 
         with tempfile.TemporaryDirectory() as tmp:
-            deployed = Path(tmp)
-            (deployed / "scripts").mkdir()
-            (deployed / "scripts" / "agent_guard.py").write_text("# guard\n", encoding="utf-8")
-            (deployed / "AGENTS.md").write_text(text, encoding="utf-8")
-            self.assertEqual([], guard.check_doc_links(deployed, [deployed / "AGENTS.md"]))
+            code = Path(tmp) / "code"
+            code.mkdir()
+            _git(code, "init", "-q")
+            docs = Path(tmp) / "docs"
+            self._deploy_common(repo_root, docs / "common")
+            rules = docs / "AGENTS.md"
+            rules.write_text(text, encoding="utf-8")
+            self.assertEqual([], guard.check_doc_links(docs, [rules]))
+            self.assertIn('"<fl-ai-business>/scripts/agent_guard.py" --repo .', text)
+            cfg = docs / "common/agent_guard.json"
+            cfg.write_text('{"stray_temp_patterns": ["^sample[.]txt$"]}', encoding="utf-8")
+            (code / "sample.txt").write_text("demo", encoding="utf-8")
+            cmd = [sys.executable, "-B", "-X", "utf8", guard.__file__, "--repo", str(code), "--mode", "diff"]
+            for args, expected in (([], 0), (["--config", str(cfg)], 1)):
+                result = subprocess.run(cmd + args, cwd=docs, capture_output=True, text=True, encoding="utf-8")
+                self.assertEqual(expected, result.returncode, result.stdout + result.stderr)
+                if args:
+                    self.assertIn("[ERROR] stray-temp-files sample.txt", result.stdout)
+            self.assertEqual({".git", "sample.txt"}, {item.name for item in code.iterdir()})
 
 
 if __name__ == "__main__":

@@ -17,7 +17,7 @@ Checks enforced:
   9. contract-card        Require concise, code-free '30秒人话契约卡' in 01-需求与设计.md (<=35 non-empty lines).
  10. stray-temp-files     Reject untracked temporary/scratch/backup files left behind in the repo (tmp*/debug*/*.bak).
 
-Optional repo-local config: `.agents/agent_guard.json`
+Optional --config FILE replaces the repo-local `.agents/agent_guard.json`.
 """
 from __future__ import annotations
 
@@ -99,7 +99,7 @@ CONTRACT_CARD_CODE_LEAK_RE = re.compile(
 )
 
 
-def load_config_with_errors(repo_root: Path) -> tuple[dict, list[Finding]]:
+def load_config_with_errors(repo_root: Path, config_path: Path | None = None) -> tuple[dict, list[Finding]]:
     cfg = {
         "protected_patterns": list(DEFAULT_PROTECTED_PATTERNS),
         "legacy_sql_drop_allowlist": [],
@@ -116,20 +116,21 @@ def load_config_with_errors(repo_root: Path) -> tuple[dict, list[Finding]]:
         "skip_dirs": [".git", "target", "node_modules", "dist", "build", ".idea", ".venv"],
     }
     config_findings: list[Finding] = []
-    cfg_path = repo_root / ".agents" / "agent_guard.json"
-    if cfg_path.is_file():
+    explicit = config_path is not None
+    cfg_path = config_path if explicit else repo_root / ".agents" / "agent_guard.json"
+    if explicit or cfg_path.is_file():
+        cfg_name = cfg_path.as_posix() if explicit else ".agents/agent_guard.json"
         try:
             user_cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
         except Exception as exc:
-            config_findings.append(
-                Finding("config", "ERROR", ".agents/agent_guard.json", 1, f"Failed to parse JSON config: {exc}")
-            )
+            message = "Cannot read JSON config" if explicit and isinstance(exc, OSError) else "Failed to parse JSON config"
+            config_findings.append(Finding("config", "ERROR", cfg_name, 1, f"{message}: {exc}"))
         else:
             if isinstance(user_cfg, dict):
                 cfg.update(user_cfg)
             else:
                 config_findings.append(
-                    Finding("config", "ERROR", ".agents/agent_guard.json", 1, "Config root must be a JSON object.")
+                    Finding("config", "ERROR", cfg_name, 1, "Config root must be a JSON object.")
                 )
     return cfg, config_findings
 
@@ -647,8 +648,12 @@ def _merge_added_lines(
                 existing_set.add(item)
 
 
-def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = None) -> list[Finding]:
-    cfg, config_findings = load_config_with_errors(repo_root)
+def run_checks(
+    repo_root: Path, mode: str, explicit_files: list[str] | None = None, config_path: Path | None = None
+) -> list[Finding]:
+    cfg, config_findings = load_config_with_errors(repo_root, config_path)
+    if config_path is not None and config_findings:
+        return config_findings
     skip_dirs = set(cfg["skip_dirs"])
     drop_allow = set(cfg["legacy_sql_drop_allowlist"])
     bare_allow = set(cfg["legacy_sql_bare_create_allowlist"])
@@ -866,13 +871,14 @@ def run_checks(repo_root: Path, mode: str, explicit_files: list[str] | None = No
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run executable repo guardrails (Rules-as-Code).")
     parser.add_argument("--repo", default=".", help="Repository root path")
+    parser.add_argument("--config", type=Path, help="Use this JSON file instead of .agents/agent_guard.json")
     parser.add_argument("--mode", choices=("all", "repo", "diff"), default="all")
     parser.add_argument("--files", nargs="+", help="Check specific files strictly")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit JSON output")
     args = parser.parse_args(argv)
 
     repo_root = Path(args.repo).resolve()
-    findings = run_checks(repo_root, args.mode, args.files)
+    findings = run_checks(repo_root, args.mode, args.files, args.config)
     errors = [f for f in findings if f.severity == "ERROR"]
     warns = [f for f in findings if f.severity == "WARN"]
 
