@@ -1,4 +1,24 @@
-# 企业业务代码静态守卫脚本（Rules-as-Code）
+# 项目入口与静态守卫
+
+## 个人入口
+
+在工具仓外也可执行。下列命令只预览，不修改文件。把占位符换成实际路径，只列获准操作的客户端，可选 `codex`、`claude`、`gemini`。
+
+```bash
+# 首次接入。通用仓与业务工具仓不同级时另加 --universal "<fl-ai-universal>"
+python -B -X utf8 "<fl-ai-business>/scripts/project_entry.py" add --repo "<主仓根目录>" --docs-root "<docs-root>" --client codex claude
+
+# 卸载该项目。即使文档库已移动也能按原主仓路径移除
+python -B -X utf8 "<fl-ai-business>/scripts/project_entry.py" remove --repo "<主仓根目录>" --client codex claude
+```
+
+确认预览后，原命令末尾追加输出中的 `--apply <预览指纹>` 执行。文件或目标变化后须重新预览。所有客户端先一起检查，再逐文件替换和回读，成功显示 `[VERIFIED]`。若写入中断，已成功的文件不会回滚，重新预览剩余项。不要同时用编辑器改这些文件。
+
+- **入口身份**用接入时的主仓绝对路径，区别同名项目和不同工作树。日常守卫、看改动和项目测试仍针对本次实际工作树。入口行尾的 HTML 注释记录项目标识和内容指纹，不建登记表。
+- **个人文件**仅限已存在的客户端目录。Codex 用 `CODEX_HOME`（默认 `~/.codex`），添加时优先非空的 `AGENTS.override.md`，卸载时同时核对它和 `AGENTS.md`。Claude Code 用 `CLAUDE_CONFIG_DIR`（默认 `~/.claude`）下的 `CLAUDE.md`，Gemini 用 `~/.gemini/GEMINI.md`。其他位置或客户端可用口述方式。
+- **保护范围**只删目标项目已标记且原文未改的一行。保留其他文字、通用仓托管块和文件本身，即使移除后为空。已存在报 `[ALREADY]`，未找到报 `[NO-MANAGED-ENTRY]`。遇到自改、标记冲突、链接或不支持的编码会停下，保留原文件。旧版手写入口无法可靠判定归属，需单独核对。
+
+## 静态守卫
 
 > 核心原则：**凡是能用脚本、linter、类型或单测自动检查出的规矩，就不要写成大段自然语言堆在 `AGENTS.md` 或 skills 里靠 AI 自觉。**
 > **跨仓只读看改动 / 防万行大文件爆上下文与裸 `git diff` 拦截**：已独立维护于全领域通用姐妹仓 `fl-ai-universal`（在本次代码工作树根目录运行 `python -X utf8 "<fl-ai-universal>/scripts/safe_diff.py" --repo .`，严格只读不碰暂存区、UTF-8 字节硬封顶 12 KB、非 Git 自动降级，无需在业务仓维护重复副本）。如需查看 `safe_diff.py` 已知只读边界（含仅看暂存区用 `git diff --cached --stat`）或挂载可选跨客户端 `guard_diff_hook.py` 硬拦截 Hook，详见 `fl-ai-universal/scripts/README.md`。
